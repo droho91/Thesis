@@ -8,9 +8,6 @@ const targets = [
   ".runtime/institutional-deployment.json",
   ".runtime/institutional-demo-state.json",
   ".runtime/institutional-demo",
-  ".runtime/institutional-integration",
-  ".runtime/institutional-integration-report.json",
-  ".runtime/evidence",
 ];
 
 export async function assertUiStopped(port = Number(process.env.DEMO_UI_PORT || 5173)) {

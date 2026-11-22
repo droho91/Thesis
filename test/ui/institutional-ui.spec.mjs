@@ -66,6 +66,9 @@ async function waitForInstitutionalSnapshot(page) {
 }
 
 async function expectNoAccessibilityViolations(page, context) {
+  // A fading panel temporarily blends text with the background. Audit its
+  // settled appearance while keeping all accessibility rules enabled.
+  await waitForPanelEntry(page, page.locator(".journey-step[aria-selected='true']"));
   const result = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"])
     .analyze();
@@ -324,6 +327,7 @@ test("confirmed repayment history releases a stale retry before a new debt is re
 });
 
 test("outstanding debt retains the borrowed principal when accrued interest is below display precision", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   const current = { ...statusFixture, balances: { ...statusFixture.balances, outstandingDebt: "2100.00001", creditAvailable: "2200" } };
   await page.route("**/api/status", route => route.fulfill({ json: current }));
   await page.locator("#refreshButton").click();
@@ -413,7 +417,6 @@ test("all workflow views pass axe checks and stay within the desktop canvas", as
     const tab = page.locator(`#${tabId}`);
     await tab.click();
     await expect(tab).toHaveAttribute("aria-selected", "true");
-    await waitForPanelEntry(page, tab);
     await expectNoAccessibilityViolations(page, tabId);
     const dimensions = await page.evaluate(() => ({
       documentWidth: document.documentElement.scrollWidth,
