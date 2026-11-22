@@ -1,4 +1,5 @@
 import { ethers } from "ethers";
+import { withBesuTransactionFees } from "./shared/besu-transaction-fees.mjs";
 
 const DEFAULT_TRANSACTION_TIMEOUT_MS = positiveMilliseconds(
   process.env.INSTITUTIONAL_TX_TIMEOUT_MS || 90_000,
@@ -217,15 +218,11 @@ async function signDurableTransaction(signer, transactionRequest) {
   if (chainId <= 0n) throw new Error("Durable transaction provider chainId must be positive");
   const nonce = await durableNetworkNonce(signer.provider, signerAddress);
   const request = {
-    ...transactionRequest,
+    ...withBesuTransactionFees(transactionRequest),
     chainId,
     nonce,
     from: signerAddress,
   };
-  if (request.gasPrice == null && request.maxFeePerGas == null && request.maxPriorityFeePerGas == null) {
-    request.type ??= 0;
-    request.gasPrice = 0n;
-  }
   const populated = await signer.populateTransaction(request);
   const rawTransaction = await signer.signTransaction(populated);
   const signed = ethers.Transaction.from(rawTransaction);

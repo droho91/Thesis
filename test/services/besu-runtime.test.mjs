@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { ethers } from "ethers";
 import {
   providerForRpc,
   readContractCode,
@@ -184,6 +185,34 @@ test("managed nonce is not advanced when broadcast fails before acceptance", asy
   await assert.rejects(signer.sendTransaction({ to: ADDRESS }), /broadcast rejected/);
   await signer.sendTransaction({ to: ADDRESS });
   assert.deepEqual(observedNonces, [5, 5]);
+});
+
+test("managed Besu wallet sends zero-fee transactions without fee discovery", async () => {
+  let feeReads = 0;
+  const transactions = [];
+  const provider = {
+    ...transactionCountProvider(() => 5),
+    async getNetwork() { return { chainId: 41001n }; },
+    async getFeeData() {
+      feeReads += 1;
+      return new ethers.FeeData(null, null, null);
+    },
+    async broadcastTransaction(raw) {
+      const transaction = ethers.Transaction.from(raw);
+      transactions.push(transaction);
+      return { hash: transaction.hash };
+    },
+  };
+  const signer = withManagedNonce(new ethers.Wallet(`0x${"01".repeat(32)}`, provider), "zero-fee-signer");
+  await signer.sendTransaction({ to: ADDRESS, gasLimit: 21000n });
+  await signer.sendTransaction({ to: ADDRESS, gasLimit: 21000n, type: 2, maxFeePerGas: 7n, maxPriorityFeePerGas: 3n });
+  assert.equal(feeReads, 0);
+  assert.deepEqual(transactions.map(tx => [tx.type, tx.nonce, tx.maxFeePerGas, tx.maxPriorityFeePerGas]), [
+    [2, 5, 0n, 0n],
+    [2, 6, 7n, 3n],
+  ]);
+  assert.equal(transactions[0].chainId, 41001n);
+  assert.equal(transactions[0].from, signer.address);
 });
 
 test("managed nonce serializes concurrent sends and advances only accepted broadcasts", async () => {

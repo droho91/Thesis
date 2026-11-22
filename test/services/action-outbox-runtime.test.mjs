@@ -166,6 +166,29 @@ test("demo runtime facade preserves the durable action module exports", () => {
   assert.equal(transactionOutcomeIsUncertain, directTransactionOutcomeIsUncertain);
 });
 
+test("durable Besu wallet persists and broadcasts zero-fee transactions without fee discovery", async t => {
+  const context = await fixture();
+  t.after(() => context.cleanup());
+  const provider = new FakeProvider();
+  let feeReads = 0;
+  provider.getFeeData = async () => {
+    feeReads += 1;
+    return new ethers.FeeData(null, null, null);
+  };
+  const signer = new ethers.Wallet(`0x${"01".repeat(32)}`, provider);
+  const receipt = await execute(context, signer);
+  assert.equal(feeReads, 0);
+  assert.equal(receipt.status, 1);
+  assert.equal(provider.broadcasts.length, 1);
+  const transaction = ethers.Transaction.from(provider.broadcasts[0]);
+  assert.equal(transaction.type, 2);
+  assert.equal(transaction.maxFeePerGas, 0n);
+  assert.equal(transaction.maxPriorityFeePerGas, 0n);
+  assert.equal(transaction.from, signer.address);
+  assert.equal(transaction.nonce, 7);
+  assert.equal(context.journal.get(REQUEST_ID).outbox.rawTransaction, provider.broadcasts[0]);
+});
+
 test("full repayment renews a quote-sized allowance and records the actual accrued payment", async (t) => {
   const context = await fixture("repayAll");
   const runtime = new InstitutionalDemoRuntime({ activityWriter: async () => {} });

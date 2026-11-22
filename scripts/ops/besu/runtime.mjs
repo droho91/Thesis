@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { ethers } from "ethers";
+import { withBesuTransactionFees } from "../../../services/shared/besu-transaction-fees.mjs";
 
 export const CHAIN_A_RPC = process.env.CHAIN_A_RPC || "http://127.0.0.1:8545";
 export const CHAIN_B_RPC = process.env.CHAIN_B_RPC || "http://127.0.0.1:9545";
@@ -123,12 +124,7 @@ export function withManagedNonce(signer, label, {
   });
 
   async function sendWithNonce(transaction, nonce) {
-    const txRequest =
-      transaction.gasPrice == null &&
-      transaction.maxFeePerGas == null &&
-      transaction.maxPriorityFeePerGas == null
-        ? { type: 0, gasPrice: 0n, ...transaction, nonce }
-        : { ...transaction, nonce };
+    const txRequest = { ...withBesuTransactionFees(transaction), nonce };
 
     if (typeof signer.signTransaction !== "function") {
       return originalSendTransaction(txRequest);
