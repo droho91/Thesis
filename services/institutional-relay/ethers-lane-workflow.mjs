@@ -70,12 +70,18 @@ export class EthersInstitutionalLaneWorkflow {
   }
 
   async step(job) {
-    if (await this.#source.gateway.messageCompleted(job.messageId)) return { state: "completed" };
-    if (await this.#source.gateway.messageTimedOut(job.messageId)) return { state: "timed_out" };
+    if (await this.#source.gateway.messageCompleted(job.messageId)) {
+      return this.#recoverTerminalTransaction(job, "completed", "MessageAcknowledged", "acknowledge",
+        "acknowledgeMessage", "acknowledgement-membership");
+    }
+    if (await this.#source.gateway.messageTimedOut(job.messageId)) {
+      return this.#recoverTerminalTransaction(job, "timed_out", "MessageTimedOut", "timeout",
+        "timeoutMessage", "receipt-absence");
+    }
 
     const received = await this.#destination.gateway.messageReceived(job.messageId);
     if (received && !["received", "destination_checkpointed"].includes(job.state)) {
-      return { state: "received", patch: await this.#recoverAcknowledgement(job.messageId) };
+      return { state: "received", patch: await this.#recoverAcknowledgement(job) };
     }
     if (!received && ["received", "destination_checkpointed"].includes(job.state)) {
       throw new PermanentRelayError("Destination receipt disappeared after being observed");
@@ -140,7 +146,8 @@ export class EthersInstitutionalLaneWorkflow {
   }
 
   async #acknowledge(job) {
-    const acknowledgement = job.acknowledgement || (await this.#recoverAcknowledgement(job.messageId)).acknowledgement;
+    const recovered = job.acknowledgement && job.transactions?.receive ? null : await this.#recoverAcknowledgement(job);
+    const acknowledgement = job.acknowledgement || recovered.acknowledgement;
     const acknowledgementHash = await this.#destination.gateway.acknowledgementHash(job.messageId);
     if (ethers.keccak256(acknowledgement) !== acknowledgementHash) {
       throw new PermanentRelayError("Recovered acknowledgement does not match destination storage");
@@ -165,7 +172,10 @@ export class EthersInstitutionalLaneWorkflow {
       receipt,
       this.#source.chainId,
     );
-    return { state: "completed", patch: { transactions: { ...job.transactions, acknowledge: receipt.hash } } };
+    return {
+      state: "completed",
+      patch: { transactions: { ...(recovered?.transactions || job.transactions), acknowledge: receipt.hash } },
+    };
   }
 
   async #timeout(job) {
@@ -291,23 +301,53 @@ export class EthersInstitutionalLaneWorkflow {
     return validateTrustedAnchor(remote, local, candidateHeight);
   }
 
-  async #recoverAcknowledgement(messageId) {
-    const fromBlock = Number(this.#destination.deploymentBlock ?? 0);
-    const latest = await this.#destination.provider.getBlockNumber();
-    const range = Number(this.#config.scanRange ?? 500);
-    for (let start = fromBlock; start <= latest; start += range) {
-      const end = Math.min(latest, start + range - 1);
-      const logs = await this.#destination.gateway.queryFilter(
-        this.#destination.gateway.filters.MessageReceived(messageId),
-        start,
-        end,
-      );
-      if (logs.length > 0) {
-        const event = logs[0];
-        return { destinationReceiveBlock: event.blockNumber, acknowledgement: event.args.acknowledgement };
-      }
+  async #recoverTerminalTransaction(job, state, eventName, field, method, kind) {
+    const received = state === "completed" && !job.transactions?.receive
+      ? await this.#recoverAcknowledgement(job)
+      : null;
+    const transactions = received?.transactions || job.transactions;
+    if (transactions?.[field]) return received ? { state, patch: received } : { state };
+    const event = await this.#findMessageEvent(this.#source, eventName, job.messageId, job.sourceBlockNumber);
+    await this.#observeRecoveredProof(this.#source, event, method, kind);
+    return { state, patch: { ...received, transactions: { ...transactions, [field]: event.transactionHash } } };
+  }
+
+  async #recoverAcknowledgement(job) {
+    const event = await this.#findMessageEvent(
+      this.#destination, "MessageReceived", job.messageId, this.#destination.deploymentBlock,
+    );
+    await this.#observeRecoveredProof(this.#destination, event, "receiveMessage", "message-commitment-membership");
+    return {
+      destinationReceiveBlock: event.blockNumber,
+      acknowledgement: event.args.acknowledgement,
+      transactions: { ...job.transactions, receive: event.transactionHash },
+    };
+  }
+
+  async #observeRecoveredProof(endpoint, event, method, kind) {
+    if (!this.#config.proofObserver) return;
+    const transaction = await endpoint.provider.getTransaction(event.transactionHash);
+    if (!transaction) {
+      throw new RelayDeferredError(`Transaction ${event.transactionHash} is not readable yet`, this.#config.pollIntervalMs);
     }
-    throw new PermanentRelayError(`MessageReceived event for ${messageId} cannot be recovered`);
+    const args = endpoint.gateway.interface.decodeFunctionData(method, transaction.data);
+    const proof = args[args.length - 1];
+    await this.#observeAcceptedProof(kind, proof.toObject(), {
+      hash: event.transactionHash,
+      blockNumber: event.blockNumber,
+    }, endpoint.chainId);
+  }
+
+  async #findMessageEvent(endpoint, eventName, messageId, fromBlock = 0) {
+    const latest = await endpoint.provider.getBlockNumber();
+    const range = Number(this.#config.scanRange ?? 500);
+    const filter = endpoint.gateway.filters[eventName](messageId);
+    for (let start = Number(fromBlock); start <= latest; start += range) {
+      const end = Math.min(latest, start + range - 1);
+      const logs = await endpoint.gateway.queryFilter(filter, start, end);
+      if (logs.length > 0) return logs[0];
+    }
+    throw new RelayDeferredError(`${eventName} event for ${messageId} is not readable yet`, this.#config.pollIntervalMs);
   }
 }
 

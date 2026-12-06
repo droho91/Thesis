@@ -130,6 +130,55 @@ test("a frozen client defers the same job and a recovered client replaces the ou
   assert.deepEqual(state.proofs, [65n]);
 });
 
+test("a completed job recovers missing receive and acknowledgement hashes from accepted logs", async () => {
+  const receiveHash = `0x${"66".repeat(32)}`;
+  let acknowledgementIndexed = false;
+  const observations = [];
+  const endpoint = (chainId, hash, eventName, otherChainId) => ({
+    chainId,
+    provider: {
+      getBlockNumber: async () => 100,
+      getTransaction: async (transactionHash) => {
+        assert.equal(transactionHash, hash);
+        return { data: "0x1234" };
+      },
+    },
+    gateway: {
+      messageCompleted: async () => true,
+      filters: { [eventName]: (messageId) => ({ messageId }) },
+      async queryFilter(filter) {
+        assert.equal(filter.messageId, MESSAGE_ID);
+        if (eventName === "MessageAcknowledged" && !acknowledgementIndexed) return [];
+        return [{ transactionHash: hash, blockNumber: 80, args: { acknowledgement: "0x01" } }];
+      },
+      interface: {
+        decodeFunctionData(method, data) {
+          assert.equal(data, "0x1234");
+          assert.equal(method, eventName === "MessageReceived" ? "receiveMessage" : "acknowledgeMessage");
+          return [{}, { toObject: () => ({ sourceChainId: otherChainId }) }];
+        },
+      },
+    },
+  });
+  const workflow = new EthersInstitutionalLaneWorkflow({
+    config: { proofObserver: (event) => observations.push(event) },
+    source: endpoint(41001n, TRANSACTION, "MessageAcknowledged", 41002n),
+    destination: endpoint(41002n, receiveHash, "MessageReceived", 41001n),
+  });
+  const job = { messageId: MESSAGE_ID, sourceBlockNumber: 50, transactions: { source: ROOT } };
+  await assert.rejects(workflow.step(job), RelayDeferredError);
+  acknowledgementIndexed = true;
+  observations.length = 0;
+
+  const result = await workflow.step(job);
+  assert.equal(result.state, "completed");
+  assert.deepEqual(result.patch.transactions, { source: ROOT, receive: receiveHash, acknowledge: TRANSACTION });
+  assert.deepEqual(observations.map(({ kind, acceptedTransactionHash }) => [kind, acceptedTransactionHash]), [
+    ["message-commitment-membership", receiveHash],
+    ["acknowledgement-membership", TRANSACTION],
+  ]);
+});
+
 test("lane scanner reconstructs the canonical message envelope from gateway events", async () => {
   const event = {
     transactionHash: `0x${"33".repeat(32)}`,

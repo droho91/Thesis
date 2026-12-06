@@ -449,7 +449,11 @@ async function executeBridge({
   const sourceIncludedAt = Date.now();
   const messageId = findEventArgument(sourceApp, receipt, "CollateralMessageSent", "messageId");
   if (!messageId) throw new Error(`${label} did not emit CollateralMessageSent`);
-  await runUntilRelay(relay, () => sourceGateway.messageCompleted(messageId), `${label} acknowledgement`);
+  await runUntilRelay(relay, async () => {
+    const job = relay.journal.snapshot().jobs[messageId];
+    return job?.state === "completed" && job.transactions?.receive && job.transactions?.acknowledge
+      && await sourceGateway.messageCompleted(messageId);
+  }, `${label} acknowledgement`);
   const after = BigInt(await readContract(
     `${label} destination balance after transfer`,
     () => destinationToken.balanceOf(destinationAccount),
