@@ -150,6 +150,7 @@ export const evidenceFixture = Object.freeze({
       { id: "lockMint", title: "Lock and mint", status: "passed" },
       { id: "lending", title: "Policy-controlled lending", status: "passed" },
       { id: "burnUnlock", title: "Burn and unlock", status: "passed" },
+      { id: "timeoutRefund", title: "Timeout and refund", status: "passed" },
       { id: "quorumOutage", title: "Attestor quorum outage", status: "passed" },
       { id: "engineReloadRecovery", title: "Relay engine reload recovery", status: "passed" },
     ],

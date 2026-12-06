@@ -133,6 +133,24 @@ test("expired leases are recovered after process restart", async (t) => {
   assert.ok(await reopened.claim(MESSAGE_ID, "replacement-worker", 5_000));
 });
 
+test("a journal from before checkpoint recovery requeues only the old inactive-client failure", async (t) => {
+  const context = await fixture(t);
+  await context.journal.observe("A-to-B", observedEvent());
+  const lease = (await context.journal.claim(MESSAGE_ID, "old-worker", 5_000)).lease;
+  await context.journal.recordFailure(MESSAGE_ID, "old-worker", lease.fencingToken, {
+    message: "Checkpoint client for chain 41001 is not active",
+  }, { delayMs: 0, permanent: true });
+  assert.equal(context.journal.runnable().length, 0);
+
+  await context.journal.close();
+  const reopened = context.track(await RelayJournal.open(context.path, { clock: context.clock }));
+  const [job] = reopened.runnable();
+  assert.equal(job.messageId, MESSAGE_ID);
+  assert.equal(job.state, "observed");
+  assert.equal(job.history.at(-2).state, "failed_permanent");
+  assert.equal(job.fencingToken, lease.fencingToken);
+});
+
 test("journal restart rejects corrupted durable relay fields", async (t) => {
   const context = await fixture(t);
   await context.journal.observe("A-to-B", observedEvent());

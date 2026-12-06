@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { readJsonIfExists } from "../../../services/shared/json-file.mjs";
 
 export const VALIDATOR_AVAILABILITY_REPORT_VERSION =
-  "besu-qbft-validator-availability-report-v2";
+  "besu-qbft-validator-availability-report-v3";
 export const VALIDATOR_AVAILABILITY_TEST_MODEL =
   "single-validator crash/unavailability; no Byzantine behavior is injected";
 

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { writeJsonAtomic } from "../../services/shared/json-file.mjs";
 import { loadScaffold, rpcByNetworkKey, rpcCall, waitForProgress } from "../ops/besu/health.mjs";
+import { VALIDATOR_AVAILABILITY_REPORT_VERSION } from "./institutional-integration/validator-availability-evidence.mjs";
 
 const execute = promisify(execFile);
 const REPORT_PATH = resolve(
@@ -18,7 +19,7 @@ async function main() {
     return { network, validator, rpc: rpcByNetworkKey(network.key) };
   });
   const report = {
-    version: "besu-qbft-validator-availability-report-v2",
+    version: VALIDATOR_AVAILABILITY_REPORT_VERSION,
     status: "running",
     startedAt: new Date().toISOString(),
     validatorCount: scaffold.validatorCount,
@@ -33,14 +34,18 @@ async function main() {
 
   let stopped = false;
   try {
-    const starts = await Promise.all(
-      unavailable.map(async ({ rpc }) => BigInt(await rpcCall(rpc, "eth_blockNumber"))),
-    );
     console.log(`[qbft:availability] stopping ${unavailable.map(({ validator }) => validator.containerName).join(", ")}`);
-    await Promise.all(
+    const stopResults = await Promise.allSettled(
       unavailable.map(({ validator }) => docker("stop", "--time", "20", validator.containerName)),
     );
     stopped = true;
+    const stopFailures = stopResults.filter((result) => result.status === "rejected");
+    if (stopFailures.length > 0) {
+      throw new AggregateError(stopFailures.map((result) => result.reason), "Failed to stop the selected QBFT validators");
+    }
+    const starts = await Promise.all(
+      unavailable.map(async ({ rpc }) => BigInt(await rpcCall(rpc, "eth_blockNumber"))),
+    );
 
     const duringUnavailability = await Promise.all(
       unavailable.map(({ network, rpc }, index) =>

@@ -539,6 +539,31 @@ contract LendingValuationTest is Test {
         lendingPool.borrow(1_001 ether);
     }
 
+    function testPartialRepaymentOnlyBurnsDebtCoveredByCollectedTokens() public {
+        vm.startPrank(alice);
+        voucher.approve(address(lendingPool), 100 ether);
+        lendingPool.depositCollateral(100 ether);
+        lendingPool.borrow(40 ether);
+        debtAsset.approve(address(lendingPool), type(uint256).max);
+
+        vm.warp(block.timestamp + 180 days);
+        lendingPool.accrueInterest();
+        uint256 debtBefore = lendingPool.debtOf(alice);
+        uint256 cashBefore = lendingPool.totalCash();
+        uint256 principalBefore = lendingPool.originationPrincipalDebt(alice);
+        uint256 interest = debtBefore - principalBefore;
+        uint256 limit = interest + 1 ether + 1;
+        uint256 payment = lendingPool.repay(limit);
+
+        assertGt(payment, interest);
+        assertLe(payment, limit);
+        assertEq(debtBefore - lendingPool.debtOf(alice), payment);
+        assertEq(lendingPool.totalCash() - cashBefore, payment);
+        assertEq(lendingPool.originationPrincipalDebt(alice), principalBefore - (payment - interest));
+        assertEq(policy.accountOriginationPrincipalOutstanding(alice), principalBefore - (payment - interest));
+        vm.stopPrank();
+    }
+
     function testRepayMoreThanDebtSafelyCapsPayment() public {
         vm.startPrank(alice);
         voucher.approve(address(lendingPool), 100 ether);

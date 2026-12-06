@@ -118,7 +118,7 @@ assert.match(lendingDomain, /SMALL_BALANCE_THRESHOLD = parseTokenUnits\("0\.01"\
 assert.match(lendingDomain, /Enter a decimal amount with at most 18 decimal places\./);
 assert.doesNotMatch(modularUiSource, /\+\s*0\.0000001|maximumFractionDigits:\s*8/);
 assert.match(app, /catch \(error\) \{\s*currentStatus = null;\s*renderRuntimeFailure/s);
-assert.match(app, /const laneReady = Boolean\(currentStatus\?\.laneReady\);[\s\S]*if \(!laneReady\) \{[\s\S]*updateSubmit/);
+assert.match(app, /actionReadinessMessage\(lendingAction, currentStatus\)/);
 assert.match(uiPresentation, /applicableToCurrentSource/);
 assert.match(uiPresentation, /sourceMatchesCurrent/);
 assert.match(readModel, /timelock-enforced|governanceMode/);

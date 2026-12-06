@@ -40,6 +40,11 @@ const MESSAGE_COMMITMENT_TYPEHASH = ethers.id(
 );
 const UINT64_MAX = (1n << 64n) - 1n;
 const UINT256_MAX = (1n << 256n) - 1n;
+const LEGACY_INACTIVE_CLIENT = /^Checkpoint client for chain \d+ is not active$/;
+
+function needsCheckpointRecovery(job) {
+  return job.state === "failed_permanent" && LEGACY_INACTIVE_CLIENT.test(job.lastError?.message);
+}
 
 export class RelayLeaseLostError extends Error {
   constructor(messageId, workerId, fencingToken, reason) {
@@ -92,7 +97,24 @@ export class RelayJournal {
       }),
       validate: validateJournal,
     });
-    return new RelayJournal(store, clock);
+    try {
+      if (Object.values(store.snapshot().jobs).some(needsCheckpointRecovery)) {
+        await store.mutate((state) => {
+          for (const job of Object.values(state.jobs).filter(needsCheckpointRecovery)) {
+            job.state = "observed";
+            job.updatedAt = nowIso(timestamp);
+            job.nextAttemptAt = timestamp;
+            job.lastError = null;
+            job.history = [...job.history, { state: "observed", at: job.updatedAt }].slice(-64);
+          }
+          state.updatedAt = nowIso(timestamp);
+        });
+      }
+      return new RelayJournal(store, clock);
+    } catch (error) {
+      await store.close();
+      throw error;
+    }
   }
 
   snapshot() {

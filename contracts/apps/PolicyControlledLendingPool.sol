@@ -373,7 +373,8 @@ contract PolicyControlledLendingPool is AccessControl, Pausable, ReentrancyGuard
         require(currentCollateral >= amount, "INSUFFICIENT_COLLATERAL");
 
         uint256 remainingCollateral = currentCollateral - amount;
-        require(_maxBorrow(remainingCollateral) >= debtOf(msg.sender), "POSITION_UNHEALTHY");
+        uint256 debt = debtOf(msg.sender);
+        require(debt == 0 || _maxBorrow(remainingCollateral) >= debt, "POSITION_UNHEALTHY");
 
         collateralBalance[msg.sender] = remainingCollateral;
         totalCollateral -= amount;
@@ -428,14 +429,15 @@ contract PolicyControlledLendingPool is AccessControl, Pausable, ReentrancyGuard
         require(repayAmount > 0, "AMOUNT_ZERO");
         _accrueInterestForAction();
 
-        LiquidationPreview memory preview = _previewLiquidation(borrower, repayAmount);
+        (LiquidationPreview memory preview, uint256 sharesBurned) = _previewLiquidation(borrower, repayAmount);
         require(preview.requestedRepayAmount > 0, "AMOUNT_ZERO");
         require(preview.actualRepayAmount > 0, "NO_DEBT");
         require(preview.executable, "POSITION_HEALTHY");
 
         uint256 borrowerCollateral = collateralBalance[borrower];
 
-        (uint256 payment,) = _reduceDebtForPayment(borrower, preview.actualRepayAmount);
+        uint256 payment = preview.actualRepayAmount;
+        _applyRepayment(borrower, debtOf(borrower), payment, sharesBurned);
         if (preview.seizedCollateral > 0) {
             collateralBalance[borrower] = borrowerCollateral - preview.seizedCollateral;
             totalCollateral -= preview.seizedCollateral;
@@ -533,7 +535,8 @@ contract PolicyControlledLendingPool is AccessControl, Pausable, ReentrancyGuard
 
     function previewLiquidation(address borrower, uint256 repayAmount) external view returns (LiquidationPreview memory) {
         require(borrower != address(0), "BORROWER_ZERO");
-        return _previewLiquidation(borrower, repayAmount);
+        (LiquidationPreview memory preview,) = _previewLiquidation(borrower, repayAmount);
+        return preview;
     }
 
     function totalCash() public view returns (uint256) {
@@ -648,37 +651,37 @@ contract PolicyControlledLendingPool is AccessControl, Pausable, ReentrancyGuard
     function _repayFor(address payer, address borrower, uint256 amount) internal returns (uint256 payment) {
         require(amount > 0, "AMOUNT_ZERO");
         _accrueInterestForAction();
-        (payment,) = _reduceDebtForPayment(borrower, amount);
+        uint256 currentDebt = debtOf(borrower);
+        require(currentDebt > 0, "NO_DEBT");
+        uint256 sharesBurned;
+        (payment, sharesBurned) = _repaymentQuote(borrower, currentDebt, borrowIndexE18, amount);
+        require(payment > 0, "REPAYMENT_BELOW_ONE_SHARE");
+        _applyRepayment(borrower, currentDebt, payment, sharesBurned);
         _transferFromExact(debtToken, payer, payment);
     }
 
-    function _reduceDebtForPayment(address borrower, uint256 amount) internal returns (uint256 payment, uint256 sharesBurned) {
-        uint256 currentDebt = debtOf(borrower);
-        require(currentDebt > 0, "NO_DEBT");
-        payment = amount > currentDebt ? currentDebt : amount;
-
+    function _repaymentQuote(address borrower, uint256 currentDebt, uint256 index, uint256 limit)
+        internal view returns (uint256 payment, uint256 sharesBurned)
+    {
+        if (currentDebt == 0) return (0, 0);
         uint256 borrowerShares = debtShares[borrower];
-        sharesBurned = payment == currentDebt
-            ? borrowerShares
-            : LendingPoolMath.debtToSharesUp(payment, borrowIndexE18);
-        if (sharesBurned > borrowerShares) sharesBurned = borrowerShares;
-        uint256 debtReduction = payment == currentDebt
-            ? currentDebt
-            : LendingPoolMath.sharesToDebt(sharesBurned, borrowIndexE18);
-        if (debtReduction > currentDebt) debtReduction = currentDebt;
-        if (debtReduction > totalBorrows) debtReduction = totalBorrows;
+        if (limit >= currentDebt) return (currentDebt, borrowerShares);
+        sharesBurned = Math.mulDiv(limit, WAD, index);
+        // Charge the actual difference between the rounded balances on either side of the share burn.
+        payment = currentDebt - LendingPoolMath.sharesToDebt(borrowerShares - sharesBurned, index);
+    }
 
-        debtShares[borrower] = borrowerShares - sharesBurned;
+    function _applyRepayment(address borrower, uint256 currentDebt, uint256 payment, uint256 sharesBurned) internal {
+        debtShares[borrower] -= sharesBurned;
         totalDebtShares -= sharesBurned;
-        totalBorrows -= debtReduction;
+        totalBorrows -= Math.min(payment, totalBorrows);
 
         // Contractual repayments service accrued interest before releasing origination-principal capacity.
         uint256 principalOutstanding = originationPrincipalDebt[borrower];
         uint256 accruedInterestOutstanding = currentDebt > principalOutstanding ? currentDebt - principalOutstanding : 0;
-        uint256 principalReduction = debtReduction > accruedInterestOutstanding
-            ? debtReduction - accruedInterestOutstanding
-            : 0;
-        if (principalReduction > principalOutstanding) principalReduction = principalOutstanding;
+        uint256 principalReduction = debtShares[borrower] == 0
+            ? principalOutstanding
+            : payment > accruedInterestOutstanding ? payment - accruedInterestOutstanding : 0;
         if (principalReduction > 0) {
             originationPrincipalDebt[borrower] = principalOutstanding - principalReduction;
             policyEngine.noteOriginationPrincipalRepaid(borrower, address(debtToken), principalReduction);
@@ -773,13 +776,15 @@ contract PolicyControlledLendingPool is AccessControl, Pausable, ReentrancyGuard
         return thresholdDebtValue * WAD / currentDebtValue;
     }
 
-    function _previewLiquidation(address borrower, uint256 repayAmount) internal view returns (LiquidationPreview memory preview) {
-        uint256 debt = debtOf(borrower);
+    function _previewLiquidation(address borrower, uint256 repayAmount)
+        internal view returns (LiquidationPreview memory preview, uint256 sharesBurned)
+    {
+        uint256 index = accruedBorrowIndexE18();
+        uint256 debt = LendingPoolMath.sharesToDebt(debtShares[borrower], index);
         uint256 collateral = collateralBalance[borrower];
-        uint256 actualRepay = repayAmount;
         uint256 maxRepay = LendingPoolMath.maxLiquidationRepay(debt, liquidationCloseFactorBps);
-        if (actualRepay > debt) actualRepay = debt;
-        if (actualRepay > maxRepay) actualRepay = maxRepay;
+        uint256 actualRepay;
+        (actualRepay, sharesBurned) = _repaymentQuote(borrower, debt, index, Math.min(repayAmount, maxRepay));
 
         uint256 nominalSeizedCollateral;
         uint256 seizedCollateral;

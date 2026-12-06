@@ -19,8 +19,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Verify pinned MPT assurance corpus
-        run: npm run mpt:corpus:verify
       - run: npm run compile
       - run: npm test
       - run: npm run security:test

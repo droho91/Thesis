@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
 import { ethers } from "ethers";
+import { VALIDATOR_AVAILABILITY_REPORT_VERSION } from "./institutional-integration/validator-availability-evidence.mjs";
 import {
+  gatewayReceiptStorageKey,
   matchesPinnedBesuClientVersion,
   validateLiveClientProofEvidence,
 } from "./live-client-proof-evidence.mjs";
 
 export const EVIDENCE_SECURITY_PROFILE_SCHEMA = "institutional-evidence-security-profile-v1";
+export const RUNTIME_EVIDENCE_SUMMARY_VERSION = "institutional-runtime-evidence-v5";
+export const PREVIOUS_RUNTIME_EVIDENCE_SUMMARY_VERSION = "institutional-runtime-evidence-v4";
 
 const POLICY_ID = "institutional-evidence-environment-policy-v1";
 const POLICY_SOURCE = "scripts/verification/evidence-environment.mjs";
@@ -16,6 +20,7 @@ const REQUIRED_INTEGRATION_SCENARIOS = Object.freeze([
   "lockMint",
   "lending",
   "burnUnlock",
+  "timeoutRefund",
   "quorumOutage",
   "engineReloadRecovery",
 ]);
@@ -280,7 +285,11 @@ export function assertEnvironmentMatchesEvidenceSecurityProfile(environment, pro
   return true;
 }
 
-export function validateCollectedEvidenceSecurityProfile({ deployment, fault, integration }, profile) {
+export function validateCollectedEvidenceSecurityProfile(
+  { deployment, fault, integration },
+  profile,
+  { historical = false } = {},
+) {
   validateEvidenceSecurityProfile(profile);
   const effective = profile.effective;
   assertEqual(deployment?.version, "institutional-deployment-v2", "deployment report version");
@@ -313,7 +322,7 @@ export function validateCollectedEvidenceSecurityProfile({ deployment, fault, in
 
   assertEqual(
     fault?.version,
-    "besu-qbft-validator-availability-report-v2",
+    historical ? "besu-qbft-validator-availability-report-v2" : VALIDATOR_AVAILABILITY_REPORT_VERSION,
     "validator availability report version",
   );
   assertEqual(fault?.status, "passed", "validator availability report status");
@@ -324,12 +333,13 @@ export function validateCollectedEvidenceSecurityProfile({ deployment, fault, in
   );
   assertEqual(Number(fault?.validatorCount), effective.besu.validatorsPerChain, "availability-test validator count");
   assertEqual(Number(fault?.toleratedFaults), 1, "fault tolerance");
-  assertCompleteValidatorAvailabilityEvidence(fault, effective.besu.validatorsPerChain);
+  assertCompleteValidatorAvailabilityEvidence(fault, effective.besu.validatorsPerChain, historical);
 
   const benchmark = integration?.benchmark;
-  assertEqual(integration?.version, "institutional-integration-report-v3", "integration report version");
+  assertEqual(integration?.version, historical ? "institutional-integration-report-v3" : "institutional-integration-report-v4",
+    "integration report version");
   assertEqual(integration?.status, "passed", "integration report status");
-  assertCompleteIntegrationEvidence(integration?.tests);
+  assertCompleteIntegrationEvidence(integration?.tests, historical);
   assertIntegrationEnvironment(integration?.environment, effective);
   const liveClientProofValidation = validateLiveClientProofEvidence(integration?.liveClientProofValidation, {
     expectedChainIds: Object.values(effective.besu.chainIds).map(String),
@@ -346,6 +356,7 @@ export function validateCollectedEvidenceSecurityProfile({ deployment, fault, in
       throw new Error(`Live proof observation for Bank ${chainKey} is not bound to the deployed gateway`);
     }
   }
+  if (!historical) assertRefundProof(integration.tests.timeoutRefund, liveClientProofValidation, effective.besu.chainIds);
   assertEqual(benchmark?.status, "passed", "benchmark status");
   assertEqual(benchmark?.requiredSamples, effective.benchmark.requiredSamples, "benchmark required samples");
   assertEqual(benchmark?.targetP95Ms, effective.benchmark.targetP95Ms, "benchmark p95 target");
@@ -606,11 +617,25 @@ function assertCompleteDeploymentChains(deployment, effective) {
   assertUniqueNormalizedValues(accountAddresses, "deployment operator accounts");
 }
 
-function assertCompleteValidatorAvailabilityEvidence(fault, validatorCount) {
+function assertRefundProof({ messageId, timeoutTransaction }, liveClientProofValidation, chainIds) {
+  const receiptStorageKey = gatewayReceiptStorageKey(messageId);
+  const refundProof = liveClientProofValidation.proofObservations.find((observation) =>
+    observation.kind === "receipt-absence"
+    && observation.sourceChainId === String(chainIds.B)
+    && observation.destinationChainId === String(chainIds.A)
+    && observation.acceptedTransactionHash === timeoutTransaction.toLowerCase()
+    && observation.storageKey === receiptStorageKey);
+  if (!refundProof) {
+    throw new Error("Timeout refund is missing a live receipt-absence proof bound to its message and accepted transaction");
+  }
+}
+
+function assertCompleteValidatorAvailabilityEvidence(fault, validatorCount, historical) {
   const expectedNetworks = ["chainA", "chainB"];
   const validatorSets = new Map();
   const unavailablePhaseByNetwork = new Map();
   for (const [field, expectedPeers] of [["duringUnavailability", validatorCount - 2], ["afterRecovery", validatorCount - 1]]) {
+    const minimumBlocks = historical ? 1 : (field === "duringUnavailability" ? 3 : 2);
     const snapshots = fault?.[field];
     if (!Array.isArray(snapshots) || snapshots.length !== expectedNetworks.length) {
       throw new Error(`Validator availability report must contain ${field} evidence for both chains`);
@@ -637,7 +662,7 @@ function assertCompleteValidatorAvailabilityEvidence(fault, validatorCount) {
           `Validator availability report ${field} must report exactly ${expectedPeers} peer(s) per validator`,
         );
       }
-      if (!Number.isInteger(snapshot.blocksProduced) || snapshot.blocksProduced < 1) {
+      if (!Number.isInteger(snapshot.blocksProduced) || snapshot.blocksProduced < minimumBlocks) {
         throw new Error(`Validator availability report ${field} does not prove block production`);
       }
       assertNonNegativeSafeInteger(snapshot.startBlock, `${field} start block`);
@@ -679,10 +704,13 @@ function assertCompleteValidatorAvailabilityEvidence(fault, validatorCount) {
   );
 }
 
-function assertCompleteIntegrationEvidence(tests) {
+function assertCompleteIntegrationEvidence(tests, historical) {
+  const requiredScenarios = historical
+    ? REQUIRED_INTEGRATION_SCENARIOS.filter((name) => name !== "timeoutRefund")
+    : REQUIRED_INTEGRATION_SCENARIOS;
   const names = Object.keys(tests || {}).sort();
-  assertStringArrayEqual(names, [...REQUIRED_INTEGRATION_SCENARIOS].sort(), "integration scenario set");
-  for (const name of REQUIRED_INTEGRATION_SCENARIOS) {
+  assertStringArrayEqual(names, [...requiredScenarios].sort(), "integration scenario set");
+  for (const name of requiredScenarios) {
     if (tests?.[name]?.status !== "passed") {
       throw new Error(`Integration evidence is missing required passed scenario: ${name}`);
     }
@@ -703,41 +731,49 @@ function assertCompleteIntegrationEvidence(tests) {
   assertHex32(tests.burnUnlock.sourceTransaction, "burn-and-unlock source transaction");
   assertPositiveDecimalString(tests.burnUnlock.canonicalBalanceDelta, "burn-and-unlock canonical delta");
   assertNonNegativeSafeInteger(tests.burnUnlock.endToEndMs, "burn-and-unlock duration");
+  if (!historical) assertCompleteLendingAndRefundEvidence(tests);
   assertHex32(tests.quorumOutage.messageId, "quorum-outage message id");
   assertEqual(Number(tests.quorumOutage.threshold), 3, "quorum-outage threshold");
-  assertBoundedInteger(
-    tests.quorumOutage.unavailableAttestors,
-    "quorum-outage unavailable attestors",
-    2,
-    4,
-  );
+  assertBoundedInteger(tests.quorumOutage.unavailableAttestors, "quorum-outage unavailable attestors", 2, 4);
   assertEqual(String(tests.quorumOutage.destinationDeltaWithoutQuorum), "0", "quorum-outage blocked delta");
-  assertPositiveDecimalString(
-    tests.quorumOutage.destinationDeltaAfterRecovery,
-    "quorum-outage recovery delta",
-  );
+  assertPositiveDecimalString(tests.quorumOutage.destinationDeltaAfterRecovery, "quorum-outage recovery delta");
   assertHex32(tests.engineReloadRecovery.messageId, "relay engine reload message id");
-  assertEqual(
-    tests.engineReloadRecovery.reloadState,
-    "source_checkpointed",
-    "relay engine reload persisted state",
-  );
+  assertEqual(tests.engineReloadRecovery.reloadState, "source_checkpointed", "relay engine reload persisted state");
   assertPositiveDecimalString(tests.engineReloadRecovery.destinationDelta, "relay engine reload destination delta");
-  assertEqual(
-    String(tests.engineReloadRecovery.duplicateDeltaAfterRepeatedTicks),
-    "0",
-    "relay engine reload duplicate delta",
-  );
+  assertEqual(String(tests.engineReloadRecovery.duplicateDeltaAfterRepeatedTicks), "0", "relay engine reload duplicate delta");
+  assertUniqueNormalizedValues(requiredScenarios
+    .filter((name) => name !== "lending")
+    .map((name) => tests[name].messageId.toLowerCase()), "integration message ids");
+}
 
-  assertUniqueNormalizedValues(
-    [
-      tests.lockMint.messageId,
-      tests.burnUnlock.messageId,
-      tests.quorumOutage.messageId,
-      tests.engineReloadRecovery.messageId,
-    ].map((value) => value.toLowerCase()),
-    "integration scenario message ids",
-  );
+function assertCompleteLendingAndRefundEvidence(tests) {
+  assertHex32(tests.lending.repayTransaction, "lending repayment transaction");
+  assertHex32(tests.lending.withdrawTransaction, "lending collateral withdrawal transaction");
+  assertPositiveDecimalString(tests.lending.repaidAmount, "lending repaid amount");
+  if (BigInt(tests.lending.repaidAmount) <= BigInt(tests.lending.borrowedAmount)) {
+    throw new Error("Lending scenario must show repayment of accrued interest");
+  }
+  assertEqual(tests.lending.remainingDebt, "0", "lending remaining debt");
+  assertEqual(tests.lending.remainingCollateral, "0", "lending remaining collateral");
+  assertEqual(tests.lending.withdrawnAmount, tests.lending.collateralAmount, "lending collateral withdrawal");
+  assertUniqueNormalizedValues([
+    tests.lending.depositTransaction, tests.lending.borrowTransaction,
+    tests.lending.repayTransaction, tests.lending.withdrawTransaction,
+  ].map((hash) => hash.toLowerCase()), "lending transaction hashes");
+  for (const field of ["canonicalBalanceDelta", "escrowDecrease", "voucherSupplyDecrease", "voucherBalanceDecrease"]) {
+    assertEqual(tests.burnUnlock[field], tests.lending.withdrawnAmount, `burn-and-unlock ${field}`);
+  }
+  const refund = tests.timeoutRefund;
+  assertHex32(refund.messageId, "timeout message id");
+  const timeoutSourceTransaction = assertHex32(refund.sourceTransaction, "timeout source transaction");
+  const acceptedTimeoutTransaction = assertHex32(refund.timeoutTransaction, "accepted timeout transaction");
+  assertUniqueNormalizedValues([timeoutSourceTransaction, acceptedTimeoutTransaction], "timeout transaction hashes");
+  assertPositiveDecimalString(refund.lockedAmount, "timeout locked amount");
+  assertEqual(refund.refundedAmount, refund.lockedAmount, "timeout refunded amount");
+  assertEqual(refund.escrowReleasedAmount, refund.lockedAmount, "timeout escrow release");
+  assertEqual(refund.destinationVoucherDelta, "0", "timeout destination voucher balance delta");
+  assertEqual(refund.destinationVoucherSupplyDelta, "0", "timeout destination voucher supply delta");
+  assertEqual(refund.duplicateRefundDelta, "0", "timeout duplicate refund delta");
 }
 
 function assertIntegrationEnvironment(environment, effective) {

@@ -5,6 +5,7 @@ import { collectCheckpointQuorum } from "./attestor-collector.mjs";
 import { PermanentRelayError, RelayDeferredError } from "./retry.mjs";
 
 const ACTIVE_CLIENT_STATUS = 1n;
+const FROZEN_CLIENT_STATUS = 2n;
 const PROTOCOL_VERSION = 1n;
 
 export async function createEthersLaneWorkflow(config, { sourceSigner, destinationSigner }) {
@@ -108,7 +109,7 @@ export class EthersInstitutionalLaneWorkflow {
   }
 
   async #receive(job) {
-    const anchor = job.sourceCheckpoint;
+    const anchor = await this.#currentAnchor(this.#source, this.#destination, job.sourceCheckpoint);
     const commitment = await this.#source.gateway.messageCommitment(job.messageId);
     if (commitment === ethers.ZeroHash) throw new PermanentRelayError("Source message commitment is missing");
     const storageKey = await this.#source.gateway.commitmentStorageSlot(job.messageId);
@@ -147,7 +148,7 @@ export class EthersInstitutionalLaneWorkflow {
     const storageKey = await this.#destination.gateway.acknowledgementStorageSlot(job.messageId);
     const proof = await buildStorageProof({
       endpoint: this.#destination,
-      anchor: job.destinationCheckpoint,
+      anchor: await this.#currentAnchor(this.#destination, this.#source, job.destinationCheckpoint),
       storageKey,
       expectedWord: acknowledgementHash,
     });
@@ -168,7 +169,7 @@ export class EthersInstitutionalLaneWorkflow {
   }
 
   async #timeout(job) {
-    const anchor = job.timeoutCheckpoint;
+    const anchor = await this.#currentAnchor(this.#destination, this.#source, job.timeoutCheckpoint);
     const storageKey = await this.#destination.gateway.receiptStorageSlot(job.messageId);
     const proof = await buildStorageProof({
       endpoint: this.#destination,
@@ -212,10 +213,30 @@ export class EthersInstitutionalLaneWorkflow {
     });
   }
 
-  async #ensureCheckpoint({ remote, local, minimumHeight, minimumTimestamp = 0n }) {
-    if (BigInt(await local.checkpointClient.status(remote.chainId)) !== ACTIVE_CLIENT_STATUS) {
+  async #requireActiveClient(remote, local) {
+    const status = BigInt(await local.checkpointClient.status(remote.chainId));
+    if (status === FROZEN_CLIENT_STATUS) {
+      throw new RelayDeferredError(`Checkpoint client for chain ${remote.chainId} is frozen`, this.#config.pollIntervalMs);
+    }
+    if (status !== ACTIVE_CLIENT_STATUS) {
       throw new PermanentRelayError(`Checkpoint client for chain ${remote.chainId} is not active`);
     }
+  }
+
+  async #currentAnchor(remote, local, anchor) {
+    await this.#requireActiveClient(remote, local);
+    const floor = BigInt(await local.checkpointClient.checkpointAuthorizationFloor(remote.chainId));
+    if (BigInt(anchor.blockNumber) >= floor) return anchor;
+    return this.#ensureCheckpoint({
+      remote,
+      local,
+      minimumHeight: floor,
+      minimumTimestamp: BigInt(anchor.timestamp),
+    });
+  }
+
+  async #ensureCheckpoint({ remote, local, minimumHeight, minimumTimestamp = 0n }) {
+    await this.#requireActiveClient(remote, local);
     const trustedHeight = BigInt(await local.checkpointClient.latestTrustedHeight(remote.chainId));
     if (trustedHeight >= minimumHeight) {
       const trustedTimestamp = BigInt(await local.checkpointClient.trustedTimestamp(remote.chainId, trustedHeight));
@@ -240,9 +261,13 @@ export class EthersInstitutionalLaneWorkflow {
       return serializeAnchor(block);
     }
 
-    const epoch = BigInt(await local.checkpointClient.currentAttestorEpoch(remote.chainId));
+    let epoch = BigInt(await local.checkpointClient.currentAttestorEpoch(remote.chainId));
     if (epoch === 0n) throw new PermanentRelayError(`Attestors are not configured for chain ${remote.chainId}`);
-    const set = await local.checkpointClient.attestorSet(remote.chainId, epoch);
+    let set = await local.checkpointClient.attestorSet(remote.chainId, epoch);
+    if (epoch > 1n && candidateHeight < BigInt(set.activationHeight ?? set[1])) {
+      epoch -= 1n;
+      set = await local.checkpointClient.attestorSet(remote.chainId, epoch);
+    }
     const threshold = Number(set.threshold ?? set[0]);
     const allowedAttestors = set.attestors ?? set[2];
     const checkpoint = {

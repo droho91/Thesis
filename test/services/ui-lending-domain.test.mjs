@@ -93,6 +93,20 @@ test("action validation preserves all governance and policy guards", () => {
   );
 });
 
+test("repayment remains available on Bank B while bridging or valuation is unavailable", () => {
+  const current = {
+    ...status({ laneReady: false, balances: { creditAvailable: "20" }, risk: { valuationReady: false } }),
+    repaymentReady: true,
+  };
+  assert.equal(validateAction("repayAll", "", current).ok, true);
+  assert.equal(validateAction("repay", "1", current).ok, true);
+  assert.equal(validateAction("bridge", "1", current).ok, false);
+  assert.equal(validateAction("return", "1", current).ok, false);
+  assert.match(validateAction("borrow", "1", { ...current, laneReady: true }).message, /oracle/);
+  assert.equal(healthPresentation(current).tone, "unavailable");
+  assert.equal(validateAction("repayAll", "", { ...current, repaymentReady: false }).ok, false);
+});
+
 test("action validation uses exact 18-decimal amounts and on-chain limits", () => {
   const current = status({ balances: { outstandingDebt: "0", activeCollateral: "20" } });
   assert.deepEqual(validateAction("bridge", "0001.000000000000000001", current), {

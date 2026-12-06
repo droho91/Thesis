@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
+  PREVIOUS_RUNTIME_EVIDENCE_SUMMARY_VERSION,
+  RUNTIME_EVIDENCE_SUMMARY_VERSION,
   validateCollectedEvidenceSecurityProfile,
   validateEvidenceSecurityProfile,
 } from "../verification/evidence-environment.mjs";
@@ -48,6 +50,7 @@ const INTEGRATION_LABELS = Object.freeze({
   lockMint: "Lock and mint",
   lending: "Policy-controlled lending",
   burnUnlock: "Burn and unlock",
+  timeoutRefund: "Timeout and refund",
   quorumOutage: "Attestor quorum outage",
   engineReloadRecovery: "Relay engine reload recovery",
 });
@@ -172,20 +175,6 @@ export function summarizeFormalEvidence({
     typeof expectedDigests[key] === "string"
       && expectedDigests[key] === reportDigests[key]
   ));
-  const securityProfileValid = hasValidEvidenceSecurityProfile(summary);
-  const securityReportValid = hasValidSecurityScenarioReport(security, securityValidationContext);
-  const componentReportsValid = hasValidCollectedEvidenceReports({
-    deployment,
-    fault,
-    integration,
-  }, summary.securityProfile);
-  const deployedBytecodeValid = hasValidDeployedBytecodeEvidence(
-    summary.evidence?.deployedBytecode,
-    deployment,
-  );
-  const provenanceStable = hasStableRunProvenance(summary);
-  const exclusiveRunComplete = evidenceRunLockPresent === false;
-  const publicEvidenceBundleValid = publicEvidenceBundleClean === true;
   const recordedDirty = summary.provenance?.git?.dirty;
   const sourceApplicability = evaluateSourceApplicability({
     recordedCommit,
@@ -193,10 +182,26 @@ export function summarizeFormalEvidence({
     currentCommit: repository.commit,
     currentDirty: repository.dirty,
   });
+  const historical = summary.version === PREVIOUS_RUNTIME_EVIDENCE_SUMMARY_VERSION
+    && !sourceApplicability.applicable;
+  const securityProfileValid = hasValidEvidenceSecurityProfile(summary);
+  const securityReportValid = hasValidSecurityScenarioReport(security, securityValidationContext);
+  const componentReportsValid = hasValidCollectedEvidenceReports({
+    deployment,
+    fault,
+    integration,
+  }, summary.securityProfile, historical);
+  const deployedBytecodeValid = hasValidDeployedBytecodeEvidence(
+    summary.evidence?.deployedBytecode,
+    deployment,
+  );
+  const provenanceStable = hasStableRunProvenance(summary);
+  const exclusiveRunComplete = evidenceRunLockPresent === false;
+  const publicEvidenceBundleValid = publicEvidenceBundleClean === true;
   // Keep named gates in the public payload so the UI can distinguish a failed
   // report from an out-of-date validator process and explain the exact cause.
   const reportGates = [
-    ["summary-schema", summary.version === "institutional-runtime-evidence-v4"],
+    ["summary-schema", summary.version === RUNTIME_EVIDENCE_SUMMARY_VERSION || historical],
     ["summary-status", summary.status === "passed"],
     ["formal-evidence-eligible", summary.formalEvidenceEligible === true],
     ["recorded-source-clean", recordedDirty === false],
@@ -380,9 +385,9 @@ function hasValidSecurityScenarioReport(report, validationContext) {
   }
 }
 
-function hasValidCollectedEvidenceReports(reports, profile) {
+function hasValidCollectedEvidenceReports(reports, profile, historical) {
   try {
-    validateCollectedEvidenceSecurityProfile(reports, profile);
+    validateCollectedEvidenceSecurityProfile(reports, profile, { historical });
     return true;
   } catch {
     return false;

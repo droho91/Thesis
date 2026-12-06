@@ -224,8 +224,16 @@ test("completed transfer keeps a dismissible notification", async ({ page }) => 
   await expect(toast).toHaveCount(0);
 });
 
-test("repayment Max closes the full debt in one action even after the quote accrues", async ({ page }) => {
-  let current = { ...statusFixture, balances: { ...statusFixture.balances, creditAvailable: "1000" } };
+test("repayment Max closes the accrued debt while the cross-chain route is unavailable", { tag: "@behavior" }, async ({ page }) => {
+  let current = {
+    ...statusFixture,
+    ready: false,
+    laneReady: false,
+    attestorQuorumReady: false,
+    repaymentReady: true,
+    risk: { ...statusFixture.risk, valuationReady: false },
+    balances: { ...statusFixture.balances, creditAvailable: "1000" },
+  };
   const requests = [];
   await page.route("**/api/status", route => route.fulfill({ json: current }));
   await page.route("**/api/action", async route => {
@@ -252,7 +260,7 @@ test("repayment Max closes the full debt in one action even after the quote accr
   expect(requests[0]).toMatchObject({ action: "repayAll", amount: "200.0001" });
 });
 
-test("repayment Max uses only the available wallet balance when full repayment is unaffordable", async ({ page }) => {
+test("repayment Max uses only the available wallet balance when full repayment is unaffordable", { tag: "@behavior" }, async ({ page }) => {
   let current = { ...statusFixture, balances: { ...statusFixture.balances, creditAvailable: "100" } };
   const requests = [];
   await page.route("**/api/status", route => route.fulfill({ json: current }));
@@ -278,7 +286,7 @@ test("repayment Max uses only the available wallet balance when full repayment i
   expect(requests[0]).toMatchObject({ action: "repay", amount: "100" });
 });
 
-test("repayment Max blocks an unaffordable accrued balance and editing restores partial repayment", async ({ page }) => {
+test("repayment Max blocks an unaffordable accrued balance and editing restores partial repayment", { tag: "@behavior" }, async ({ page }) => {
   let current = { ...statusFixture, balances: { ...statusFixture.balances, creditAvailable: "200.00005" } };
   await page.route("**/api/status", route => route.fulfill({ json: current }));
   await page.locator("#refreshButton").click();
@@ -298,7 +306,7 @@ test("repayment Max blocks an unaffordable accrued balance and editing restores 
   await expect(page.locator("#lendingAmount")).toHaveValue("200.00005");
 });
 
-test("confirmed repayment history releases a stale retry before a new debt is repaid", async ({ page }) => {
+test("confirmed repayment history releases a stale retry before a new debt is repaid", { tag: "@behavior" }, async ({ page }) => {
   const staleRequestId = "request-repayment-old-complete";
   const completed = { requestId: staleRequestId, action: "repayAll", amount: "100", status: "completed" };
   let current = {
@@ -326,7 +334,7 @@ test("confirmed repayment history releases a stale retry before a new debt is re
   expect(requests[0]).toMatchObject({ action: "repayAll", amount: "200" });
 });
 
-test("outstanding debt retains the borrowed principal when accrued interest is below display precision", async ({ page }) => {
+test("outstanding debt retains the borrowed principal when accrued interest is below display precision", { tag: "@behavior" }, async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const current = { ...statusFixture, balances: { ...statusFixture.balances, outstandingDebt: "2100.00001", creditAvailable: "2200" } };
   await page.route("**/api/status", route => route.fulfill({ json: current }));
@@ -455,8 +463,7 @@ test("projector typography remains legible", async ({ page }) => {
   expect(undersized, JSON.stringify(undersized, null, 2)).toEqual([]);
 });
 
-test("compact desktop preserves essential labels and values", async ({ page }, testInfo) => {
-  if (!testInfo.project.name.startsWith("laptop-")) return;
+test("compact desktop preserves essential labels and values", { tag: "@compact" }, async ({ page }) => {
   const criticalSelectors = [
     "#canonicalBalance",
     "#collateralBalance",

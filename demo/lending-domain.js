@@ -69,8 +69,21 @@ export function lendingSubmissionAction(mode, { repayFullDebt = false } = {}) {
   return mode === "repay" && repayFullDebt ? "repayAll" : mode;
 }
 
+export function actionReadinessMessage(action, status) {
+  const laneReady = status?.laneReady ?? status?.ready;
+  const repaying = action === "repay" || action === "repayAll";
+  if (repaying ? !(status?.repaymentReady ?? laneReady) : !laneReady) {
+    return repaying ? "Bank B is not ready for repayment." : "Institutional lane is not ready.";
+  }
+  if (action === "borrow" && status.risk?.valuationReady === false) {
+    return "Current asset prices are unavailable. Refresh the oracle before borrowing.";
+  }
+  return null;
+}
+
 export function validateAction(action, rawValue, status) {
-  if (!status?.laneReady) return invalid("Institutional lane is not ready.");
+  const readinessMessage = actionReadinessMessage(action, status);
+  if (readinessMessage) return invalid(readinessMessage);
   if (LENDING_ACTIONS.includes(action) && status.risk.accrualCatchUpRequired) {
     return invalid("Interest accrual must be caught up by the keeper before lending actions continue.");
   }
@@ -119,6 +132,9 @@ export function healthPresentation(status) {
   const debt = tokenUnits(status?.balances?.outstandingDebt);
   if (debt === 0n) {
     return { value: "∞", label: "No debt", longLabel: "No active debt", meter: 100, tone: "safe" };
+  }
+  if (status?.risk?.valuationReady === false) {
+    return { value: "—", label: "Unavailable", longLabel: "Current asset prices unavailable", meter: 0, tone: "unavailable" };
   }
 
   const factor = tokenUnits(status?.risk?.healthFactor);

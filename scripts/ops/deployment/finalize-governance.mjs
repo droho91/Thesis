@@ -70,6 +70,7 @@ async function main() {
     delaySeconds: manifest.securityProfile.governanceDelaySeconds,
     proposerProfile: "local bank operator; replace with institutional multisig in production",
     emergencyProfile: "operator retains pause-only guardian roles",
+    operationalRoles: "bank operators retain token minting, identity issuance and compliance, oracle updates, and liquidation",
     evidence,
   };
   manifest.updatedAt = new Date().toISOString();

@@ -3,10 +3,10 @@ import { browserLaunchOptions } from "./scripts/verification/browser-options.mjs
 import { fixtureOrigin } from "./test/ui/fixture-environment.mjs";
 
 const desktopProjects = [
-  { name: "laptop-1100", viewport: { width: 1100, height: 600 } },
-  { name: "desktop-1366", viewport: { width: 1366, height: 768 } },
-  { name: "desktop-1600", viewport: { width: 1600, height: 900 } },
-  { name: "desktop-1920", viewport: { width: 1920, height: 1080 } },
+  { name: "laptop-1100", viewport: { width: 1100, height: 600 }, grepInvert: /@behavior/ },
+  { name: "desktop-1366", viewport: { width: 1366, height: 768 }, grepInvert: /@compact/ },
+  { name: "desktop-1600", viewport: { width: 1600, height: 900 }, grepInvert: /@behavior|@compact/ },
+  { name: "desktop-1920", viewport: { width: 1920, height: 1080 }, grepInvert: /@behavior|@compact/ },
 ];
 
 export default defineConfig({
@@ -32,8 +32,9 @@ export default defineConfig({
     trace: "off",
     video: "off",
   },
-  projects: desktopProjects.map(({ name, viewport }) => ({
+  projects: desktopProjects.map(({ name, viewport, grepInvert }) => ({
     name,
+    grepInvert,
     use: { viewport },
   })),
   webServer: {

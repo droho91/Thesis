@@ -59,6 +59,7 @@ function manifest() {
     "gateway",
     "collateralApp",
     "canonicalToken",
+    "debtToken",
     "voucherToken",
     "lendingPool",
   ].map((name) => [name, { address: ADDRESS }]));
@@ -93,6 +94,58 @@ test("fallback status providers are destroyed when the runtime is unreadable", a
   assert.equal(status.ready, false);
   assert.equal(providers.length, 2);
   assert.deepEqual(providers.map((provider) => provider.destroyCalls), [1, 1]);
+});
+
+test("status preserves the Bank B repayment balance when Bank A and valuation reads fail", async () => {
+  const deployment = manifest();
+  deployment.chains.A.chainId = 41001;
+  deployment.chains.B.chainId = 41002;
+  deployment.chains.B.contracts.oracle = { address: ADDRESS };
+  deployment.accounts = { A: { user: ADDRESS }, B: { user: ADDRESS } };
+  deployment.securityProfile = { attestors: [], governanceDelaySeconds: "60" };
+  const positive = async () => 1n;
+  const pool = Object.fromEntries([
+    "collateralBalance", "availableLiquidity", "accruedTotalBorrows", "availableToBorrow", "collateralValue",
+    "liquidationThresholdValue", "healthFactorE18", "collateralFactorBps", "liquidationThresholdBps",
+    "originationPrincipalDebt", "pausedActionMask", "accrualBacklogSeconds", "accrualBatchesRequired",
+    "MAX_ACCRUAL_ELAPSED",
+  ].map((method) => [method, positive]));
+  const status = await readInstitutionalStatus({
+    manifest: deployment,
+    activity: { latest: null },
+    providers: {
+      A: { getCode: async () => "0x01", getBlockNumber: async () => { throw new Error("Bank A offline"); } },
+      B: { getCode: async () => "0x01", getBlockNumber: async () => 10 },
+    },
+    artifacts: {},
+    contracts: {
+      canonicalTokenA: { balanceOf: positive },
+      escrowVaultA: { totalEscrowed: positive },
+      voucherTokenB: { balanceOf: positive },
+      debtTokenB: { balanceOf: async () => ethers.parseEther("20") },
+      lendingPoolB: {
+        ...pool,
+        debtOf: async () => ethers.parseEther("10"),
+        maxBorrow: async () => { throw new Error("PRICE_STALE"); },
+      },
+      oracleB: { assetPriceE18: positive, assetPriceUpdatedAt: positive },
+      gatewayA: { nextNonce: positive },
+      gatewayB: { nextNonce: positive },
+      checkpointClientA: { latestTrustedHeight: positive },
+      checkpointClientB: { latestTrustedHeight: positive },
+      identityRegistryA: { effectiveStatus: positive },
+      identityRegistryB: { effectiveStatus: positive },
+      governanceA: { getMinDelay: positive },
+      governanceB: { getMinDelay: positive },
+      policyEngineB: { accountDefaulted: async () => false },
+    },
+  });
+  assert.equal(status.repaymentReady, true);
+  assert.equal(status.laneReady, false);
+  assert.equal(status.chains.A.readable, false);
+  assert.equal(status.risk.valuationReady, false);
+  assert.equal(status.balances.outstandingDebt, "10.0");
+  assert.deepEqual(status.workflow, { stage: "manage", nextAction: "repay" });
 });
 
 test("status reads do not destroy providers owned by a long-lived runtime", async () => {

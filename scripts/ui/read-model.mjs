@@ -76,7 +76,8 @@ export function summarizeRelayJournal(snapshot, {
 }
 
 export function deriveInstitutionalWorkflow(status) {
-  if (!status?.laneReady && !status?.ready) return { stage: "prepare", nextAction: null };
+  const laneReady = status?.laneReady ?? status?.ready;
+  if (!laneReady && !status?.repaymentReady) return { stage: "prepare", nextAction: null };
   if (status.controller?.activeOperation) {
     return { stage: "processing", nextAction: status.controller.activeOperation.action };
   }
@@ -89,6 +90,7 @@ export function deriveInstitutionalWorkflow(status) {
   const debt = decimalUnits(balances.outstandingDebt);
 
   if (debt > 0n) return { stage: "manage", nextAction: "repay" };
+  if (!laneReady) return { stage: "prepare", nextAction: null };
   if (collateral > 0n) return { stage: "lend", nextAction: BigInt(status.risk?.availableBorrowRaw || 0) > 0n ? "borrow" : "withdraw" };
   if (voucher > 0n) {
     const returning = ["withdraw", "repay", "repayAll"].includes(latestAction);
@@ -108,6 +110,10 @@ export function observeChainProgress(previous = {}, heads, {
   }
   const chains = {};
   for (const key of ["A", "B"]) {
+    if (heads?.[key] === null) {
+      chains[key] = { blockNumber: null, observedAt: now, lastProgressAt: null, progressing: false };
+      continue;
+    }
     const blockNumber = Number(heads?.[key]);
     if (!Number.isSafeInteger(blockNumber) || blockNumber < 0) {
       throw new RangeError(`Bank ${key} block number is invalid`);
@@ -162,7 +168,7 @@ export async function readInstitutionalStatus(runtime = {}) {
   try {
     const artifacts = runtime.artifacts || await loadViewArtifacts();
     const contracts = runtime.contracts || createViewContracts(manifest, providers, artifacts);
-    await assertDeploymentCode(manifest, providers);
+    await assertDeploymentCode(manifest, providers, "B");
     status = await readOnChainStatus({ manifest, providers, contracts, activity, runtime });
     status.workflow = deriveInstitutionalWorkflow(status);
   } catch (error) {
@@ -206,35 +212,37 @@ async function readOnChainStatus({ manifest, providers, contracts, activity, run
   const userB = manifest.accounts.B.user;
   const chainAId = BigInt(manifest.chains.A.chainId);
   const chainBId = BigInt(manifest.chains.B.chainId);
+  const bankA = async () => {
+    await assertDeploymentCode(manifest, providers, "A");
+    return Promise.all([
+      providers.A.getBlockNumber(),
+      contracts.canonicalTokenA.balanceOf(userA),
+      contracts.escrowVaultA.totalEscrowed(),
+      contracts.gatewayA.nextNonce(),
+      contracts.checkpointClientA.latestTrustedHeight(chainBId),
+      contracts.identityRegistryA.effectiveStatus(userA),
+      contracts.governanceA.getMinDelay(),
+    ]);
+  };
   const [
-    blockA,
+    bankAStatus,
+    valuation,
     blockB,
-    canonicalAvailable,
-    escrowed,
     voucherAvailable,
     creditAvailable,
     activeCollateral,
     outstandingDebt,
     poolLiquidity,
     totalBorrows,
-    maxBorrow,
-    availableBorrow,
-    collateralValue,
-    liquidationValue,
-    healthFactor,
     collateralFactorBps,
     liquidationThresholdBps,
     voucherPrice,
     debtPrice,
     voucherPriceUpdatedAt,
     debtPriceUpdatedAt,
-    nextNonceA,
     nextNonceB,
     trustedAOnB,
-    trustedBOnA,
-    identityA,
     identityB,
-    governanceDelayA,
     governanceDelayB,
     originationPrincipalDebt,
     pausedActionMask,
@@ -243,34 +251,30 @@ async function readOnChainStatus({ manifest, providers, contracts, activity, run
     maxAccrualElapsed,
     accountDefaulted,
   ] = await Promise.all([
-    providers.A.getBlockNumber(),
+    bankA().catch(() => null),
+    Promise.resolve().then(() => Promise.all([
+      contracts.lendingPoolB.maxBorrow(userB),
+      contracts.lendingPoolB.availableToBorrow(userB),
+      contracts.lendingPoolB.collateralValue(userB),
+      contracts.lendingPoolB.liquidationThresholdValue(userB),
+      contracts.lendingPoolB.healthFactorE18(userB),
+    ])).catch(() => null),
     providers.B.getBlockNumber(),
-    contracts.canonicalTokenA.balanceOf(userA),
-    contracts.escrowVaultA.totalEscrowed(),
     contracts.voucherTokenB.balanceOf(userB),
     contracts.debtTokenB.balanceOf(userB),
     contracts.lendingPoolB.collateralBalance(userB),
     contracts.lendingPoolB.debtOf(userB),
     contracts.lendingPoolB.availableLiquidity(),
     contracts.lendingPoolB.accruedTotalBorrows(),
-    contracts.lendingPoolB.maxBorrow(userB),
-    contracts.lendingPoolB.availableToBorrow(userB),
-    contracts.lendingPoolB.collateralValue(userB),
-    contracts.lendingPoolB.liquidationThresholdValue(userB),
-    contracts.lendingPoolB.healthFactorE18(userB),
     contracts.lendingPoolB.collateralFactorBps(),
     contracts.lendingPoolB.liquidationThresholdBps(),
     contracts.oracleB.assetPriceE18(manifest.chains.B.contracts.voucherToken.address),
     contracts.oracleB.assetPriceE18(manifest.chains.B.contracts.debtToken.address),
     contracts.oracleB.assetPriceUpdatedAt(manifest.chains.B.contracts.voucherToken.address),
     contracts.oracleB.assetPriceUpdatedAt(manifest.chains.B.contracts.debtToken.address),
-    contracts.gatewayA.nextNonce(),
     contracts.gatewayB.nextNonce(),
     contracts.checkpointClientB.latestTrustedHeight(chainAId),
-    contracts.checkpointClientA.latestTrustedHeight(chainBId),
-    contracts.identityRegistryA.effectiveStatus(userA),
     contracts.identityRegistryB.effectiveStatus(userB),
-    contracts.governanceA.getMinDelay(),
     contracts.governanceB.getMinDelay(),
     contracts.lendingPoolB.originationPrincipalDebt(userB),
     contracts.lendingPoolB.pausedActionMask(),
@@ -279,6 +283,10 @@ async function readOnChainStatus({ manifest, providers, contracts, activity, run
     contracts.lendingPoolB.MAX_ACCRUAL_ELAPSED(),
     contracts.policyEngineB.accountDefaulted(userB),
   ]);
+  const [blockA, canonicalAvailable, escrowed, nextNonceA, trustedBOnA, identityA, governanceDelayA] =
+    bankAStatus || [null, 0n, 0n, 0n, 0n, 0, 0n];
+  const [maxBorrow, availableBorrow, collateralValue, liquidationValue, healthFactor] =
+    valuation || [0n, 0n, 0n, 0n, null];
 
   const scaffold = await readJsonIfExists(resolve(process.cwd(), process.env.BESU_NETWORK_ROOT || "networks/besu", "scaffold.json"));
   const generatedAtMs = typeof runtime.now === "function" ? runtime.now() : Date.now();
@@ -302,6 +310,7 @@ async function readOnChainStatus({ manifest, providers, contracts, activity, run
     && governanceDelayB >= configuredGovernanceDelay
     && configuredGovernanceDelay > 0n;
   const laneReady = progress.chainsProgressing
+    && Boolean(bankAStatus)
     && relay.attestorQuorumReady
     && relay.relayerHealthy
     && governanceEnforced
@@ -315,6 +324,7 @@ async function readOnChainStatus({ manifest, providers, contracts, activity, run
     governanceEnforced,
     identitiesEligible,
     laneReady,
+    repaymentReady: true,
     deployed: true,
     stackVersion: "institutional-v1",
     generatedAt: new Date(generatedAtMs).toISOString(),
@@ -345,7 +355,7 @@ async function readOnChainStatus({ manifest, providers, contracts, activity, run
       },
     },
     chains: {
-      A: chainStatus(manifest.chains.A, blockA, trustedBOnA, progress.chains.A),
+      A: { ...chainStatus(manifest.chains.A, blockA, trustedBOnA, progress.chains.A), readable: Boolean(bankAStatus) },
       B: chainStatus(manifest.chains.B, blockB, trustedAOnB, progress.chains.B),
     },
     participants: {
@@ -369,13 +379,14 @@ async function readOnChainStatus({ manifest, providers, contracts, activity, run
       totalBorrows: formatTokenAmount(totalBorrows),
     },
     risk: {
+      valuationReady: Boolean(valuation),
       maxBorrow: formatTokenAmount(maxBorrow),
       maxBorrowRaw: maxBorrow.toString(),
       availableBorrow: formatTokenAmount(availableBorrow),
       availableBorrowRaw: availableBorrow.toString(),
       collateralValue: formatTokenAmount(collateralValue),
       liquidationThresholdValue: formatTokenAmount(liquidationValue),
-      healthFactor: healthFactor >= MAX_UINT256 / 2n ? null : ethers.formatUnits(healthFactor, 18),
+      healthFactor: healthFactor === null || healthFactor >= MAX_UINT256 / 2n ? null : ethers.formatUnits(healthFactor, 18),
       collateralFactorBps: collateralFactorBps.toString(),
       liquidationThresholdBps: liquidationThresholdBps.toString(),
       voucherPrice: ethers.formatUnits(voucherPrice, 18),
@@ -438,7 +449,7 @@ export function createViewContracts(manifest, providers, artifacts) {
   };
 }
 
-async function assertDeploymentCode(manifest, providers) {
+async function assertDeploymentCode(manifest, providers, chainKey) {
   const targets = [
     ["A", "gateway"],
     ["A", "collateralApp"],
@@ -447,7 +458,8 @@ async function assertDeploymentCode(manifest, providers) {
     ["B", "collateralApp"],
     ["B", "voucherToken"],
     ["B", "lendingPool"],
-  ];
+    ["B", "debtToken"],
+  ].filter(([chain]) => chain === chainKey);
   const results = await Promise.all(targets.map(async ([chain, name]) => {
     const address = manifest.chains?.[chain]?.contracts?.[name]?.address;
     if (!ethers.isAddress(address)) return `${chain}.${name}`;

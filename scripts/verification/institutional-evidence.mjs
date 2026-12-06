@@ -9,6 +9,7 @@ import {
   assertEnvironmentMatchesEvidenceSecurityProfile,
   assertEvidenceCliArguments,
   createEvidenceExecutionContext,
+  RUNTIME_EVIDENCE_SUMMARY_VERSION,
   validateCollectedEvidenceSecurityProfile,
 } from "./evidence-environment.mjs";
 import {
@@ -21,7 +22,6 @@ import { resolveSafeEvidencePaths } from "./safe-evidence-paths.mjs";
 import { validateSecurityScenarioReport } from "./security-scenario-results.mjs";
 import { SCENARIOS as EXPECTED_SECURITY_SCENARIOS } from "./security-scenarios.mjs";
 
-const SUMMARY_VERSION = "institutional-runtime-evidence-v4";
 const EXPECTED_COMPONENT_REPORT_FILES = Object.freeze([
   "besu-qbft-fault-report.json",
   "institutional-deployment.json",
@@ -40,7 +40,7 @@ const { environment: baseEnvironment, securityProfile } = createEvidenceExecutio
 const PROJECT_NAME = baseEnvironment.BESU_COMPOSE_PROJECT_NAME;
 
 const summary = {
-  version: SUMMARY_VERSION,
+  version: RUNTIME_EVIDENCE_SUMMARY_VERSION,
   status: "running",
   startedAt: new Date().toISOString(),
   securityProfile,

@@ -191,13 +191,36 @@ test("detects profile, provenance and effective-environment tampering", () => {
   );
 });
 
+test("requires evidence of accrued repayment, full collateral return, and a proof-bound refund", () => {
+  const profile = createEvidenceExecutionContext({}).securityProfile;
+  const reports = createPassingEvidenceReports(profile);
+
+  const cases = [
+    [(copy) => { copy.integration.tests.lending.repaidAmount = "200"; }, /repayment of accrued interest/],
+    [(copy) => { copy.integration.tests.lending.remainingDebt = "1"; }, /lending remaining debt/],
+    [(copy) => { copy.integration.tests.burnUnlock.escrowDecrease = "599"; }, /burn-and-unlock escrowDecrease/],
+    [(copy) => { copy.integration.tests.timeoutRefund.duplicateRefundDelta = "3"; }, /timeout duplicate refund delta/],
+    [(copy) => { copy.integration.liveClientProofValidation.proofObservations.pop(); }, /missing a live receipt-absence proof/],
+    [(copy) => { copy.integration.tests.timeoutRefund.timeoutTransaction = copy.integration.tests.lending.repayTransaction; },
+      /missing a live receipt-absence proof/],
+    [(copy) => { copy.integration.tests.timeoutRefund.messageId = `0x${"f".repeat(64)}`; },
+      /missing a live receipt-absence proof/],
+    [(copy) => { copy.fault.duringUnavailability[0].blocksProduced = 2; }, /does not prove block production/],
+  ];
+  for (const [change, expected] of cases) {
+    const copy = structuredClone(reports);
+    change(copy);
+    assert.throws(() => validateCollectedEvidenceSecurityProfile(copy, profile), expected);
+  }
+});
+
 test("collected reports must match the effective profile instead of status strings alone", () => {
   const profile = createEvidenceExecutionContext({}).securityProfile;
   const reports = createPassingEvidenceReports(profile);
   assert.doesNotThrow(() => validateCollectedEvidenceSecurityProfile(reports, profile));
 
   const legacyIntegrationSchema = structuredClone(reports);
-  legacyIntegrationSchema.integration.version = "institutional-integration-report-v2";
+  legacyIntegrationSchema.integration.version = "institutional-integration-report-v3";
   assert.throws(
     () => validateCollectedEvidenceSecurityProfile(legacyIntegrationSchema, profile),
     /integration report version/,
@@ -232,7 +255,7 @@ test("collected reports must match the effective profile instead of status strin
   );
 
   const legacyAvailabilitySchema = structuredClone(reports);
-  legacyAvailabilitySchema.fault.version = "besu-qbft-fault-report-v1";
+  legacyAvailabilitySchema.fault.version = "besu-qbft-validator-availability-report-v2";
   assert.throws(
     () => validateCollectedEvidenceSecurityProfile(legacyAvailabilitySchema, profile),
     /validator availability report version/,

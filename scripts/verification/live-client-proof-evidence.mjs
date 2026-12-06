@@ -18,6 +18,14 @@ const MAX_PROOF_NODE_HEX_LENGTH = 131_074;
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const DECIMAL_PATTERN = /^(0|[1-9]\d*)$/;
 
+export function gatewayReceiptStorageKey(messageId) {
+  // Matches the stable receipt slot used by InstitutionalGatewaySlots.
+  return ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(
+    ["bytes32", "bytes32"],
+    [messageId, ethers.id("thesis.institutional.gateway.receipts.v1")],
+  ));
+}
+
 export function createLiveClientProofCollector() {
   const observations = new Map();
 

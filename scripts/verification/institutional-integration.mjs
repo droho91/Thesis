@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
+import assert from "node:assert/strict";
 import { ethers } from "ethers";
 import { readJson, writeJsonAtomic } from "../../services/shared/json-file.mjs";
 import { createTransactionWaiter } from "../../services/shared/transaction-receipt.mjs";
@@ -10,6 +11,7 @@ import {
   providerForRpc,
   readLatestBlock,
   readWithTransientRpcRetry,
+  rpcBlockHeader,
   signerForRpc,
 } from "../ops/besu/runtime.mjs";
 import { AttestorJournal } from "../../services/institutional-relay/attestor-journal.mjs";
@@ -47,7 +49,8 @@ const BRIDGE_AMOUNT = ethers.parseEther("1000");
 const BENCHMARK_AMOUNT = ethers.parseEther("10");
 const COLLATERAL_AMOUNT = ethers.parseEther("600");
 const BORROW_AMOUNT = ethers.parseEther("200");
-const RETURN_AMOUNT = ethers.parseEther("200");
+const TIMEOUT_AMOUNT = ethers.parseEther("3");
+const TIMEOUT_DELAY_SECONDS = 30n;
 const CHAOS_AMOUNT = ethers.parseEther("5");
 const ENGINE_RELOAD_AMOUNT = ethers.parseEther("7");
 const MINIMUM_POOL_LIQUIDITY = ethers.parseEther("100000");
@@ -62,7 +65,7 @@ defaultBesuRuntimeEnv();
 let attestorCluster;
 let activeRelay;
 let report = {
-  version: "institutional-integration-report-v3",
+  version: "institutional-integration-report-v4",
   status: "running",
   startedAt: new Date().toISOString(),
   tests: {},
@@ -94,6 +97,13 @@ async function main() {
   };
   const artifacts = await loadArtifacts();
   const contracts = createContracts({ manifest, users, owners, artifacts });
+  const borrower = await users.B.getAddress();
+  const [existingDebt, existingCollateral] = await Promise.all([
+    readContract("existing borrower debt", () => contracts.lendingPoolBUser.debtBalance(borrower)),
+    readContract("existing borrower collateral", () => contracts.lendingPoolBUser.collateralBalance(borrower)),
+  ]);
+  assert.ok(existingDebt === 0n && existingCollateral === 0n,
+    "Run the lending lifecycle with an empty borrower position on a fresh or isolated deployment");
 
   report.runId = runId;
   report.environment = {
@@ -118,7 +128,7 @@ async function main() {
     contracts.canonicalTokenA,
     await contracts.escrowVaultA.getAddress(),
     await users.A.getAddress(),
-    BRIDGE_AMOUNT + BigInt(BENCHMARK_MESSAGES) * BENCHMARK_AMOUNT + CHAOS_AMOUNT + ENGINE_RELOAD_AMOUNT,
+    BRIDGE_AMOUNT + BigInt(BENCHMARK_MESSAGES) * BENCHMARK_AMOUNT + CHAOS_AMOUNT + ENGINE_RELOAD_AMOUNT + TIMEOUT_AMOUNT,
   );
   await ensurePoolLiquidity(contracts, owners.B);
 
@@ -162,6 +172,11 @@ async function main() {
 
   report.tests.lending = await executeLending({ contracts, user: users.B });
 
+  const escrow = await contracts.escrowVaultA.getAddress();
+  const escrowBeforeReturn = await readContract("escrow before return", () => contracts.canonicalTokenA.balanceOf(escrow));
+  const voucherSupplyBeforeReturn = await readContract("voucher supply before return", () => contracts.voucherTokenB.totalSupply());
+  const userB = await users.B.getAddress();
+  const voucherBeforeReturn = await readContract("voucher balance before return", () => contracts.voucherTokenB.balanceOf(userB));
   const returnFlow = await executeBridge({
     direction: "B-to-A",
     sourceApp: contracts.collateralAppB,
@@ -169,26 +184,37 @@ async function main() {
     destinationToken: contracts.canonicalTokenA,
     destinationAccount: await users.A.getAddress(),
     destinationChainId: BigInt(manifest.chains.A.chainId),
-    amount: RETURN_AMOUNT,
+    amount: COLLATERAL_AMOUNT,
     relay,
     label: "burn-unlock",
     send: (timeout, reference) =>
       contracts.collateralAppB.burnAndUnlock(
         manifest.chains.A.chainId,
         users.A.getAddress(),
-        RETURN_AMOUNT,
+        COLLATERAL_AMOUNT,
         timeout,
         reference,
         txOptions(),
       ),
   });
+  const escrowDecrease = escrowBeforeReturn - await readContract("escrow after return", () => contracts.canonicalTokenA.balanceOf(escrow));
+  const voucherSupplyDecrease = voucherSupplyBeforeReturn - await readContract("voucher supply after return", () => contracts.voucherTokenB.totalSupply());
+  const voucherBalanceDecrease = voucherBeforeReturn - await readContract("voucher balance after return", () => contracts.voucherTokenB.balanceOf(userB));
+  assert.equal(escrowDecrease, COLLATERAL_AMOUNT, "return must release the previously pledged amount from escrow");
+  assert.equal(voucherSupplyDecrease, COLLATERAL_AMOUNT, "return must burn the previously pledged amount");
+  assert.equal(voucherBalanceDecrease, COLLATERAL_AMOUNT, "return must debit the borrower's withdrawn vouchers");
   report.tests.burnUnlock = {
     status: "passed",
     messageId: returnFlow.messageId,
     sourceTransaction: returnFlow.sourceTransaction,
     canonicalBalanceDelta: returnFlow.destinationBalanceDelta,
+    escrowDecrease: escrowDecrease.toString(),
+    voucherSupplyDecrease: voucherSupplyDecrease.toString(),
+    voucherBalanceDecrease: voucherBalanceDecrease.toString(),
     endToEndMs: returnFlow.endToEndMs,
   };
+
+  report.tests.timeoutRefund = await testTimeoutRefund({ manifest, contracts, users, providers, relay });
 
   report.tests.quorumOutage = await testQuorumOutage({
     manifest,
@@ -423,7 +449,7 @@ async function executeBridge({
   const sourceIncludedAt = Date.now();
   const messageId = findEventArgument(sourceApp, receipt, "CollateralMessageSent", "messageId");
   if (!messageId) throw new Error(`${label} did not emit CollateralMessageSent`);
-  await runUntil(relay, () => sourceGateway.messageCompleted(messageId), `${label} acknowledgement`);
+  await runUntilRelay(relay, () => sourceGateway.messageCompleted(messageId), `${label} acknowledgement`);
   const after = BigInt(await readContract(
     `${label} destination balance after transfer`,
     () => destinationToken.balanceOf(destinationAccount),
@@ -479,16 +505,109 @@ async function executeLending({ contracts, user }) {
   ));
   if (collateralAfter - collateralBefore !== COLLATERAL_AMOUNT) throw new Error("Collateral accounting delta is incorrect");
   if (debtBalanceAfter - debtBalanceBefore !== BORROW_AMOUNT) throw new Error("Borrowed token balance delta is incorrect");
+  const pool = await contracts.lendingPoolBUser.getAddress();
+  const healthFactor = await readContract("post-borrow health factor", () => contracts.lendingPoolBUser.healthFactorE18(userAddress));
+  assert.ok(healthFactor > 10n ** 18n, "borrow must leave a healthy collateral position");
+  // The deployed fixture seeds repayment liquidity in addition to the borrowed principal.
+  await ensureAllowance(contracts.debtTokenBUser, pool, userAddress, debtBalanceAfter);
+  const poolCashBefore = await readContract("pool cash before repayment", () => contracts.debtTokenBUser.balanceOf(pool));
+  const repayReceipt = await waitForTx(await contracts.lendingPoolBUser.repayAll(txOptions()), "repay full accrued debt");
+  const payment = findEventArgument(contracts.lendingPoolBUser, repayReceipt, "Repaid", "amount");
+  const poolCashAfter = await readContract("pool cash after repayment", () => contracts.debtTokenBUser.balanceOf(pool));
+  assert.ok(payment > BORROW_AMOUNT, "full repayment must include accrued interest");
+  assert.equal(poolCashAfter - poolCashBefore, payment, "pool must receive the full recorded repayment");
+  const remainingDebt = await readContract("remaining debt", () => contracts.lendingPoolBUser.debtBalance(userAddress));
+  assert.equal(remainingDebt, 0n, "full repayment must clear outstanding debt");
+
+  const vouchersBefore = await readContract("vouchers before withdrawal", () => contracts.voucherTokenB.balanceOf(userAddress));
+  const withdrawReceipt = await waitForTx(
+    await contracts.lendingPoolBUser.withdrawCollateral(COLLATERAL_AMOUNT, txOptions()),
+    "withdraw pledged voucher collateral",
+  );
+  const remainingCollateral = await readContract("remaining collateral", () => contracts.lendingPoolBUser.collateralBalance(userAddress));
+  const vouchersAfter = await readContract("vouchers after withdrawal", () => contracts.voucherTokenB.balanceOf(userAddress));
+  assert.equal(remainingCollateral, 0n, "full withdrawal must clear pool collateral");
+  assert.equal(vouchersAfter - vouchersBefore, COLLATERAL_AMOUNT, "borrower must recover all pledged vouchers");
   return {
     status: "passed",
     collateralAmount: COLLATERAL_AMOUNT.toString(),
     borrowedAmount: BORROW_AMOUNT.toString(),
     depositTransaction: depositReceipt.hash,
     borrowTransaction: borrowReceipt.hash,
-    healthFactorE18: (await readContract(
-      "lending health factor",
-      () => contracts.lendingPoolBUser.healthFactorE18(userAddress),
-    )).toString(),
+    healthFactorE18: healthFactor.toString(),
+    repayTransaction: repayReceipt.hash,
+    repaidAmount: payment.toString(),
+    remainingDebt: remainingDebt.toString(),
+    withdrawTransaction: withdrawReceipt.hash,
+    withdrawnAmount: (vouchersAfter - vouchersBefore).toString(),
+    remainingCollateral: remainingCollateral.toString(),
+  };
+}
+
+async function testTimeoutRefund({ manifest, contracts, users, providers, relay }) {
+  const [userA, userB, escrow] = await Promise.all([users.A.getAddress(), users.B.getAddress(), contracts.escrowVaultA.getAddress()]);
+  const readBalances = async () => {
+    const [sender, escrowed, vouchers, voucherSupply] = await Promise.all([
+      readContract("timeout sender balance", () => contracts.canonicalTokenA.balanceOf(userA)),
+      readContract("timeout escrow balance", () => contracts.canonicalTokenA.balanceOf(escrow)),
+      readContract("timeout recipient vouchers", () => contracts.voucherTokenB.balanceOf(userB)),
+      readContract("timeout voucher supply", () => contracts.voucherTokenB.totalSupply()),
+    ]);
+    return { sender, escrowed, vouchers, voucherSupply };
+  };
+  const before = await readBalances();
+  const [sourceHead, destinationHead] = await Promise.all([
+    readLatestBlock(providers.A, { label: "timeout source head" }),
+    readLatestBlock(providers.B, { label: "timeout destination head" }),
+  ]);
+  const timeout = BigInt(Math.max(sourceHead.timestamp, destinationHead.timestamp)) + TIMEOUT_DELAY_SECONDS;
+  const transaction = await contracts.collateralAppA.lockAndMint(
+    manifest.chains.B.chainId, userB, TIMEOUT_AMOUNT, timeout, ethers.hexlify(randomBytes(32)), txOptions(),
+  );
+  const receipt = await waitForTx(transaction, "lock collateral for timeout");
+  const messageId = findEventArgument(contracts.collateralAppA, receipt, "CollateralMessageSent", "messageId");
+  assert.ok(messageId, "timeout source transaction must commit a collateral message");
+  const locked = await readBalances();
+  assert.deepEqual(locked, {
+    ...before,
+    sender: before.sender - TIMEOUT_AMOUNT,
+    escrowed: before.escrowed + TIMEOUT_AMOUNT,
+  }, "pending transfer must lock canonical funds and leave Bank B vouchers unchanged");
+
+  // Hold the relay until Bank B has finalized a block at or past the deadline.
+  await runUntil(() => readContract("finalized destination timeout", async () => {
+    const height = await providers.B.getBlockNumber() - Number(manifest.securityProfile.finalityDepth);
+    if (height < 1) return false;
+    const block = await rpcBlockHeader(providers.B, height);
+    return BigInt(block.timestamp) >= timeout;
+  }), "finalized destination timeout");
+  await runUntilRelay(relay, () => relay.journal.snapshot().jobs[messageId]?.state === "timed_out", "timeout refund");
+  const timeoutTransaction = relay.journal.snapshot().jobs[messageId].transactions.timeout;
+  assert.ok(timeoutTransaction, "relay must record the accepted timeout transaction");
+  const proof = liveClientProofCollector.snapshot().find((entry) =>
+    entry.kind === "receipt-absence" && entry.acceptedTransactionHash === timeoutTransaction);
+  assert.ok(proof, "timeout transaction must have an accepted live receipt-absence proof");
+  const receiptSlot = await readContract("timeout receipt slot", () => contracts.gatewayB.receiptStorageSlot(messageId));
+  assert.equal(proof.storageKey, receiptSlot.toLowerCase(), "timeout proof must cover the missing destination receipt");
+  assert.equal(await readContract("source timeout state", () => contracts.gatewayA.messageTimedOut(messageId)), true);
+  assert.equal(await readContract("destination receipt state", () => contracts.gatewayB.messageReceived(messageId)), false);
+  const refunded = await readBalances();
+  assert.deepEqual(refunded, before, "timeout must restore sender and escrow balances without minting vouchers");
+  await relay.engine.tick();
+  await relay.engine.tick();
+  const afterReplay = await readBalances();
+  assert.deepEqual(afterReplay, refunded, "repeated relay ticks must not duplicate the refund");
+  return {
+    status: "passed",
+    messageId,
+    sourceTransaction: receipt.hash,
+    timeoutTransaction,
+    lockedAmount: TIMEOUT_AMOUNT.toString(),
+    refundedAmount: (refunded.sender - locked.sender).toString(),
+    escrowReleasedAmount: (locked.escrowed - refunded.escrowed).toString(),
+    destinationVoucherDelta: (refunded.vouchers - before.vouchers).toString(),
+    destinationVoucherSupplyDelta: (refunded.voucherSupply - before.voucherSupply).toString(),
+    duplicateRefundDelta: (afterReplay.sender - refunded.sender).toString(),
   };
 }
 
@@ -530,7 +649,7 @@ async function testQuorumOutage({ manifest, contracts, users, relay, cluster }) 
   );
   const receipt = await waitForTx(transaction, "quorum outage source transaction");
   const messageId = findEventArgument(contracts.collateralAppA, receipt, "CollateralMessageSent", "messageId");
-  await runUntil(
+  await runUntilRelay(
     relay,
     async () => {
       const job = relay.journal.snapshot().jobs[messageId];
@@ -544,7 +663,7 @@ async function testQuorumOutage({ manifest, contracts, users, relay, cluster }) 
   ));
   if (during !== before) throw new Error("Destination state changed without attestor quorum");
   await cluster.start([2]);
-  await runUntil(relay, () => contracts.gatewayA.messageCompleted(messageId), "quorum recovery acknowledgement");
+  await runUntilRelay(relay, () => contracts.gatewayA.messageCompleted(messageId), "quorum recovery acknowledgement");
   const after = BigInt(await readContract(
     "quorum outage voucher balance after recovery",
     () => contracts.voucherTokenB.balanceOf(userB),
@@ -589,7 +708,7 @@ async function testEngineReloadRecovery({
   );
   const receipt = await waitForTx(transaction, "relay engine reload source transaction");
   const messageId = findEventArgument(contracts.collateralAppA, receipt, "CollateralMessageSent", "messageId");
-  await runUntil(
+  await runUntilRelay(
     relay,
     async () => relay.journal.snapshot().jobs[messageId]?.state === "source_checkpointed",
     "source checkpoint before relay engine reload",
@@ -603,7 +722,7 @@ async function testEngineReloadRecovery({
     journalPath: relay.journalPath,
     proofObserver,
   });
-  await runUntil(reloaded, () => contracts.gatewayA.messageCompleted(messageId), "relay engine reload recovery");
+  await runUntilRelay(reloaded, () => contracts.gatewayA.messageCompleted(messageId), "relay engine reload recovery");
   const after = BigInt(await readContract(
     "relay reload voucher balance after recovery",
     () => contracts.voucherTokenB.balanceOf(userB),
@@ -637,11 +756,17 @@ async function ensureAllowance(token, spender, owner, required) {
   await waitForTx(await token.approve(spender, ethers.MaxUint256, txOptions()), `approve ${spender}`);
 }
 
-async function runUntil(relay, predicate, label) {
+function runUntilRelay(relay, predicate, label) {
+  return runUntil(async () => {
+    await relay.engine.tick();
+    return readContract(`${label} status`, predicate);
+  }, label);
+}
+
+async function runUntil(predicate, label) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < FLOW_TIMEOUT_MS) {
-    await relay.engine.tick();
-    if (await readContract(`${label} status`, predicate)) return;
+    if (await predicate()) return;
     await sleep(500);
   }
   throw new Error(`${label} did not complete within ${FLOW_TIMEOUT_MS}ms`);

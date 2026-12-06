@@ -1,6 +1,7 @@
 import {
   buildAcceptedProofObservation,
   buildLiveClientProofValidation,
+  gatewayReceiptStorageKey,
 } from "../../scripts/verification/live-client-proof-evidence.mjs";
 
 export function createPassingEvidenceReports(profile) {
@@ -75,6 +76,10 @@ export function createPassingEvidenceReports(profile) {
         "acknowledgement-membership", effective.besu.chainIds.B, effective.besu.chainIds.A,
         chains.B.contracts.gateway.address, 4,
       ),
+      proofObservation(
+        "receipt-absence", effective.besu.chainIds.B, effective.besu.chainIds.A,
+        chains.B.contracts.gateway.address, 5, gatewayReceiptStorageKey(hex32(511)),
+      ),
     ],
   });
 
@@ -99,7 +104,7 @@ export function createPassingEvidenceReports(profile) {
       chains,
     },
     fault: {
-      version: "besu-qbft-validator-availability-report-v2",
+      version: "besu-qbft-validator-availability-report-v3",
       status: "passed",
       testModel: "single-validator crash/unavailability; no Byzantine behavior is injected",
       validatorCount: effective.besu.validatorsPerChain,
@@ -108,11 +113,11 @@ export function createPassingEvidenceReports(profile) {
         { network: "chainA", validator: address(101), container: "chain-a-validator-4" },
         { network: "chainB", validator: address(201), container: "chain-b-validator-4" },
       ],
-      duringUnavailability: faultSnapshots(2, 100),
-      afterRecovery: faultSnapshots(3, 102),
+      duringUnavailability: faultSnapshots(2, 100, 3),
+      afterRecovery: faultSnapshots(3, 103, 2),
     },
     integration: {
-      version: "institutional-integration-report-v3",
+      version: "institutional-integration-report-v4",
       status: "passed",
       tests: {
         lockMint: {
@@ -128,13 +133,34 @@ export function createPassingEvidenceReports(profile) {
           depositTransaction: hex32(503),
           borrowTransaction: hex32(504),
           healthFactorE18: "2000000000000000000",
+          repayTransaction: hex32(509),
+          repaidAmount: "201",
+          remainingDebt: "0",
+          withdrawTransaction: hex32(510),
+          withdrawnAmount: "600",
+          remainingCollateral: "0",
         },
         burnUnlock: {
           status: "passed",
           messageId: hex32(505),
           sourceTransaction: hex32(506),
-          canonicalBalanceDelta: "200",
+          canonicalBalanceDelta: "600",
+          escrowDecrease: "600",
+          voucherSupplyDecrease: "600",
+          voucherBalanceDecrease: "600",
           endToEndMs: 3_000,
+        },
+        timeoutRefund: {
+          status: "passed",
+          messageId: hex32(511),
+          sourceTransaction: hex32(512),
+          timeoutTransaction: hex32(9_005),
+          lockedAmount: "3",
+          refundedAmount: "3",
+          escrowReleasedAmount: "3",
+          destinationVoucherDelta: "0",
+          destinationVoucherSupplyDelta: "0",
+          duplicateRefundDelta: "0",
         },
         quorumOutage: {
           status: "passed",
@@ -187,7 +213,7 @@ export function createPassingEvidenceReports(profile) {
   };
 }
 
-function proofObservation(kind, sourceChainId, destinationChainId, account, identity) {
+function proofObservation(kind, sourceChainId, destinationChainId, account, identity, storageKey = hex32(8_000 + identity)) {
   return buildAcceptedProofObservation({
     kind,
     sourceChainId,
@@ -196,8 +222,8 @@ function proofObservation(kind, sourceChainId, destinationChainId, account, iden
       checkpointHeight: String(100 + identity),
       stateRoot: hex32(6_000 + identity),
       account,
-      storageKey: hex32(8_000 + identity),
-      expectedValue: "0x01",
+      storageKey,
+      expectedValue: kind === "receipt-absence" ? "0x" : "0x01",
       accountProof: [`0xc1${identity.toString(16).padStart(2, "0")}`],
       storageProof: [`0xc2${identity.toString(16).padStart(2, "0")}00`],
     },
@@ -206,7 +232,7 @@ function proofObservation(kind, sourceChainId, destinationChainId, account, iden
   });
 }
 
-function faultSnapshots(peerCount, startBlock) {
+function faultSnapshots(peerCount, startBlock, blocksProduced) {
   return ["chainA", "chainB"].map((key, chainIndex) => ({
     key,
     chainId: chainIndex === 0 ? 41001 : 41002,
@@ -214,8 +240,8 @@ function faultSnapshots(peerCount, startBlock) {
     validators: [1, 2, 3, 4].map((offset) => address((chainIndex + 1) * 100 + offset)),
     peerCount,
     startBlock,
-    blockNumber: startBlock + 2,
-    blocksProduced: 2,
+    blockNumber: startBlock + blocksProduced,
+    blocksProduced,
   }));
 }
 

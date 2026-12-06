@@ -7,7 +7,11 @@ import {
   summarizeFormalEvidence,
 } from "../../scripts/ui/evidence.mjs";
 
-import { createEvidenceExecutionContext } from "../../scripts/verification/evidence-environment.mjs";
+import {
+  createEvidenceExecutionContext,
+  PREVIOUS_RUNTIME_EVIDENCE_SUMMARY_VERSION,
+  RUNTIME_EVIDENCE_SUMMARY_VERSION,
+} from "../../scripts/verification/evidence-environment.mjs";
 import {
   SECURITY_COMPILATION_MODE,
   SECURITY_COMPILATION_TASK,
@@ -171,7 +175,7 @@ const passingSecurityReport = {
 };
 const passingEvidenceInput = {
   summary: {
-    version: "institutional-runtime-evidence-v4",
+    version: RUNTIME_EVIDENCE_SUMMARY_VERSION,
     status: "passed",
     formalEvidenceEligible: true,
     securityProfile: evidenceSecurityProfile,
@@ -224,7 +228,7 @@ test("formal evidence accepts a complete, verified report bundle", async () => {
   );
   assert.equal(formalEvidence.security.passed, EXPECTED_SECURITY_SCENARIOS.length);
   assert.deepEqual(formalEvidence.liveClients.validated, ["Besu"]);
-  assert.equal(formalEvidence.liveClients.acceptedProofObservations, 4);
+  assert.equal(formalEvidence.liveClients.acceptedProofObservations, 5);
   assert.equal(formalEvidence.integrity.reportChecksumsMatch, true);
   assert.equal(formalEvidence.integrity.securityProfileValid, true);
   assert.equal(formalEvidence.integrity.securityReportValid, true);
@@ -288,6 +292,25 @@ test("formal evidence rejects stale validators, tampered reports and incomplete 
   const tamperedStructuredReportEvidence = summarizeFormalEvidence(tamperedStructuredReportInput);
   assert.equal(tamperedStructuredReportEvidence.reportStatus, "failed");
   assert.equal(tamperedStructuredReportEvidence.integrity.securityReportValid, false);
+});
+
+test("previous reports retain their historical pass but cannot satisfy the current evidence gates", () => {
+  const input = structuredClone(passingEvidenceInput);
+  input.summary.version = PREVIOUS_RUNTIME_EVIDENCE_SUMMARY_VERSION;
+  input.integration.version = "institutional-integration-report-v3";
+  input.fault.version = "besu-qbft-validator-availability-report-v2";
+  delete input.integration.tests.timeoutRefund;
+  input.integration.liveClientProofValidation.proofObservations.pop();
+
+  const historical = summarizeFormalEvidence({ ...input, repository: { commit: "6".repeat(40), dirty: false } });
+  assert.equal(historical.status, "stale");
+  assert.equal(historical.reportStatus, "passed");
+  assert.equal(historical.applicableToCurrentSource, false);
+
+  const current = summarizeFormalEvidence(input);
+  assert.equal(current.status, "failed");
+  assert.ok(current.validation.failedGates.includes("summary-schema"));
+  assert.ok(current.validation.failedGates.includes("component-reports"));
 });
 
 test("formal evidence separates report validity from current-source applicability", async () => {

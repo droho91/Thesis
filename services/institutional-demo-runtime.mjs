@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { ethers } from "ethers";
+import { actionReadinessMessage } from "../demo/lending-domain.js";
 import {
   InstitutionalActionJournal,
   UnresolvedActionConflictError,
@@ -256,7 +257,8 @@ export class InstitutionalDemoRuntime {
       }
 
       const before = await this.status();
-      if (!before.ready) throw httpError(503, before.message || "Institutional runtime is not ready");
+      const readinessMessage = actionReadinessMessage(action, before);
+      if (readinessMessage) throw httpError(503, readinessMessage);
       const amount = existing
         ? ethers.parseUnits(existing.amount, 18)
         : actionAmount(action, request.amount, before);

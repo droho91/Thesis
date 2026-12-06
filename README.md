@@ -15,7 +15,7 @@
 | `npm test` | Test hợp đồng, service và liên kết thành phần UI; bao gồm invariant. |
 | `npm run test:browser` | Test UI desktop, không chụp ảnh. |
 | `npx playwright install chromium` | Cài browser kiểm thử nếu chưa có Chromium hoặc Edge. |
-| `npm run institutional:integration` | Test luồng liên chain trên runtime hiện có. |
+| `npm run institutional:integration` | Kiểm tra vòng đời khoản vay và hoàn tiền liên chain trên deployment kiểm thử với vị thế vay trống. |
 | `npm run institutional:governance` | Hoàn tất chuyển quyền sang timelock. |
 | `npm run security:test` | Test các tình huống bảo mật. |
 | `npm run mpt:corpus:verify` | Xác minh dữ liệu proof kiểm thử. |

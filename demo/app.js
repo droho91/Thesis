@@ -4,6 +4,7 @@ import {
 } from "./action-request.js";
 import {
   LENDING_MODES,
+  actionReadinessMessage,
   canRepayDebt,
   healthPresentation,
   isSmallBalance,
@@ -808,17 +809,11 @@ function renderJourney(status) {
 function renderAvailability() {
   const lendingAction = renderLendingAction();
   const laneReady = Boolean(currentStatus?.laneReady);
-  setSemanticDisabled(element("lendingMaxButton"), !laneReady || Boolean(busyAction));
+  const lendingReady = !actionReadinessMessage(lendingAction, currentStatus);
+  setSemanticDisabled(element("lendingMaxButton"), !lendingReady || Boolean(busyAction));
   document.querySelectorAll("[data-fill]").forEach((button) => {
     setSemanticDisabled(button, !laneReady || Boolean(busyAction));
   });
-  if (!laneReady) {
-    const blocked = validateAction("bridge", "", currentStatus);
-    updateSubmit(document.querySelector("[data-operation-form='bridge'] .primary-button"), blocked);
-    updateSubmit(document.querySelector("[data-operation-form='return'] .primary-button"), blocked);
-    updateSubmit(element("lendingSubmit"), blocked);
-    return;
-  }
   const bridge = validateAction("bridge", element("bridgeAmount").value, currentStatus);
   const settlement = validateAction("return", element("returnAmount").value, currentStatus);
   const lending = validateAction(
