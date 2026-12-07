@@ -74,3 +74,24 @@ Chỉ dùng trạng thái và số liệu đo trong log hoặc JSON gắn với 
 | Bản nộp luận án | Commit và bộ evidence trùng nhau, các tuyên bố của báo cáo nằm trong phạm vi ma trận trên. |
 
 Hạng mục thiếu kết quả kiểm chứng được đánh giá **CONDITIONAL GO** và phải ghi rõ điều kiện còn thiếu. Một lỗi tái hiện được hoặc thất bại kiểm chứng áp dụng cho phạm vi bản nộp được đánh giá **NO-GO** đến khi khắc phục.
+
+## H. Bàn giao cuối cùng — GO
+
+Mã nguồn kiểm chứng là commit `29085003bc53e0afc67f46cef58509627c38f7cf` (xem ZIP mã nguồn). Mục này được ghi sau khi kết thúc lượt chạy. V5 tại `4d864a5` và `5d7c087` là các mốc lịch sử. Bộ bàn giao dùng evidence V6 tạo mới cho commit trên.
+
+Lượt thử trên revision trước phát hiện checkout Windows đổi ba tệp MPT sinh tự động sang CRLF. Commit cuối cố định LF cho ba tệp để kiểm tra byte tái lập trên Windows. Bảng dưới đây ghi riêng kết quả chạy lại trên revision cuối.
+
+| Kiểm chứng | Kết quả thực tế |
+| --- | --- |
+| Cài dependency và biên dịch | PASS. `npm ci` và `npm run compile` trên worktree sạch. |
+| Hợp đồng, service và UI | PASS. 143 ca Solidity, 275 ca service, kiểm tra wiring UI đạt. |
+| Trình duyệt | PASS. 55 ca Playwright. |
+| MPT và cấu hình Besu | PASS. Corpus, sinh cấu hình và kiểm tra cấu hình đều đạt. |
+| Bảo mật | PASS. 14/14 ca trong workflow Besu. |
+| Besu live và kiểm tra provenance | PASS. 100 mẫu, 5 proof được chấp nhận, 4/4 checksum. |
+
+P95 từ khi giao dịch nguồn được đưa vào block đến khi hoàn tất là **31219 ms**, ngưỡng **45000 ms**. P95 đầu cuối là **41602 ms**. Khi ngắt RPC Bank A, Bank B trả nợ một phần rồi tất toán sau khi mở lại runtime và dùng journal cũ. Dư nợ và debt share cuối kỳ đều là 0. Bank B tiến từ block 1657 đến 1661 trong hai lần quan sát. Sau khi nối lại RPC Bank A, giao dịch chuyển liên chain mới có xác nhận. Mỗi chain tạo thêm ba block trong phép thử QBFT sau khi dừng một validator.
+
+Lượt thực nghiệm bắt đầu `2026-12-07T06:23:21.063Z` và kết thúc `2026-12-07T07:51:24.134Z` (UTC). Chi tiết từng lệnh, phiên bản dependency, checksum và cấu hình nằm trong `handoff.json`, `reports/` và `logs/` của bundle. Quyết định **GO** cho bản nộp và mô hình kiểm chứng đã mô tả. Phạm vi kiểm chứng là deployment Besu cô lập. Các giới hạn vận hành và kế toán ở mục F tiếp tục áp dụng.
+
+Kiểm tra dependency production trả mã 1 và ghi 2 mục mức cao qua `ethers`/`ws`. Luồng RPC Besu thử nghiệm dùng HTTP. Chi tiết giữ ở `logs/production-audit.json`.
