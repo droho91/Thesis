@@ -21,6 +21,7 @@ import { createEthersLaneWorkflow } from "../../services/institutional-relay/eth
 import { InstitutionalRelayEngine } from "../../services/institutional-relay/relay-engine.mjs";
 import { RelayJournal } from "../../services/institutional-relay/relay-journal.mjs";
 import { summarizeBenchmark } from "./institutional-integration/benchmark.mjs";
+import { verifyDegradedRepayment } from "./institutional-integration/degraded-repayment.mjs";
 import {
   collectValidatorAvailabilityEvidence,
 } from "./institutional-integration/validator-availability-evidence.mjs";
@@ -237,6 +238,13 @@ async function main() {
   relay = reloadResult.relay;
   activeRelay = relay;
   report.tests.engineReloadRecovery = reloadResult.result;
+
+  if (process.argv.includes("--degraded-repayment")) {
+    report.tests.lending.degradedRepayment = await verifyDegradedRepayment({
+      manifest, contracts, owner: owners.B, attestorSecretsPath: ATTESTOR_SECRETS_PATH,
+      runDirectory, waitForTx, txOptions,
+    });
+  }
 
   if (ENFORCE_BENCHMARK && report.benchmark.status !== "passed") {
     throw new Error(
@@ -521,7 +529,9 @@ async function executeLending({ contracts, user }) {
   assert.ok(payment > BORROW_AMOUNT, "full repayment must include accrued interest");
   assert.equal(poolCashAfter - poolCashBefore, payment, "pool must receive the full recorded repayment");
   const remainingDebt = await readContract("remaining debt", () => contracts.lendingPoolBUser.debtBalance(userAddress));
+  const remainingDebtShares = await readContract("remaining debt shares", () => contracts.lendingPoolBUser.debtShares(userAddress));
   assert.equal(remainingDebt, 0n, "full repayment must clear outstanding debt");
+  assert.equal(remainingDebtShares, 0n, "full repayment must clear every borrower debt share");
 
   const vouchersBefore = await readContract("vouchers before withdrawal", () => contracts.voucherTokenB.balanceOf(userAddress));
   const withdrawReceipt = await waitForTx(
@@ -542,6 +552,7 @@ async function executeLending({ contracts, user }) {
     repayTransaction: repayReceipt.hash,
     repaidAmount: payment.toString(),
     remainingDebt: remainingDebt.toString(),
+    remainingDebtShares: remainingDebtShares.toString(),
     withdrawTransaction: withdrawReceipt.hash,
     withdrawnAmount: (vouchersAfter - vouchersBefore).toString(),
     remainingCollateral: remainingCollateral.toString(),

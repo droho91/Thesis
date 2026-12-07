@@ -16,7 +16,7 @@ export const LENDING_MODES = Object.freeze({
     label: "Voucher amount",
     unit: "vA",
     limitLabel: "Available voucher",
-    limit: (status) => status?.balances?.voucherAvailable || "0",
+    limit: (status) => status?.balances?.voucherAvailable ?? null,
     button: "Activate collateral",
     icon: "lock-keyhole",
   }),
@@ -24,7 +24,7 @@ export const LENDING_MODES = Object.freeze({
     label: "Borrow amount",
     unit: "bCASH",
     limitLabel: "Borrowing capacity",
-    limit: (status) => status?.risk?.availableBorrow || "0",
+    limit: (status) => status?.risk?.availableBorrow ?? null,
     button: "Borrow from Bank B",
     icon: "banknote",
   }),
@@ -32,10 +32,10 @@ export const LENDING_MODES = Object.freeze({
     label: "Repayment amount",
     unit: "bCASH",
     limitLabel: "Repayable from wallet",
-    limit: (status) => minTokenAmount(
-      status?.balances?.outstandingDebt || "0",
-      status?.balances?.creditAvailable || "0",
-    ),
+    limit: (status) => {
+      const { outstandingDebt, creditAvailable } = status?.balances || {};
+      return outstandingDebt == null || creditAvailable == null ? null : minTokenAmount(outstandingDebt, creditAvailable);
+    },
     button: "Repay debt",
     icon: "hand-coins",
   }),
@@ -45,7 +45,7 @@ export const LENDING_MODES = Object.freeze({
     limitLabel: "Withdrawable collateral",
     limit: (status) => tokenUnits(status?.balances?.outstandingDebt) > 0n
       ? "0"
-      : status?.balances?.activeCollateral || "0",
+      : status?.balances?.outstandingDebt == null ? null : status.balances.activeCollateral ?? null,
     button: "Withdraw collateral",
     icon: "arrow-up-right",
   }),
@@ -73,6 +73,8 @@ export function actionReadinessMessage(action, status) {
   const laneReady = status?.laneReady ?? status?.ready;
   const repaying = action === "repay" || action === "repayAll";
   if (repaying ? !(status?.repaymentReady ?? laneReady) : !laneReady) {
+    if (repaying && status?.repaymentStatus === "unknown") return "Waiting for Bank B to produce a new block.";
+    if (repaying && status?.repaymentStatus === "stalled") return "Bank B block production has stalled.";
     return repaying ? "Bank B is not ready for repayment." : "Institutional lane is not ready.";
   }
   if (action === "borrow" && status.risk?.valuationReady === false) {
@@ -95,6 +97,19 @@ export function validateAction(action, rawValue, status) {
   }
   if (action === "withdraw" && status.risk.collateralWithdrawalPaused) {
     return invalid("Collateral withdrawal is paused by risk governance.");
+  }
+  const balances = status.balances;
+  const required = {
+    bridge: [balances.canonicalAvailable],
+    deposit: [balances.voucherAvailable],
+    borrow: [status.risk.availableBorrow],
+    repay: [balances.outstandingDebt, balances.creditAvailable],
+    repayAll: [balances.outstandingDebt, balances.creditAvailable],
+    withdraw: [balances.outstandingDebt, balances.activeCollateral],
+    return: [balances.outstandingDebt, balances.activeCollateral, balances.voucherAvailable],
+  }[action];
+  if (required?.some((amount) => tryTokenUnits(amount) == null)) {
+    return invalid("The on-chain amounts required for this action are unavailable.");
   }
   if (action === "repayAll") {
     if (tokenUnits(status?.balances?.outstandingDebt) === 0n) return invalid("No outstanding debt remains.");
@@ -129,6 +144,9 @@ export function validateAction(action, rawValue, status) {
 }
 
 export function healthPresentation(status) {
+  if (status?.balances?.outstandingDebt == null) {
+    return { value: "—", label: "Unavailable", longLabel: "Debt balance unavailable", meter: 0, tone: "unavailable" };
+  }
   const debt = tokenUnits(status?.balances?.outstandingDebt);
   if (debt === 0n) {
     return { value: "∞", label: "No debt", longLabel: "No active debt", meter: 100, tone: "safe" };

@@ -159,7 +159,12 @@ export class InstitutionalActionJournal {
 
       const unresolved = state.order
         .map((requestId) => state.operations[requestId])
-        .find((candidate) => candidate && !FINAL_STATES.has(candidate.status));
+        .find((candidate) => {
+          if (!candidate || FINAL_STATES.has(candidate.status)) return false;
+          // A forward transfer spends the Bank A customer nonce. Bank B repayment
+          // can proceed while that request awaits the Bank A RPC or relay.
+          return candidate.action !== "bridge" || !["repay", "repayAll"].includes(operation.action);
+        });
       if (unresolved) throw new UnresolvedActionConflictError(unresolved);
 
       const timestamp = nowIso(this.#clock);

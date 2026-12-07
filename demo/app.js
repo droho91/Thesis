@@ -381,11 +381,13 @@ function renderRuntime(status) {
   setText("runtimeStatusLabel", status?.laneReady ? "Route ready" : status?.runtimeReadable ? "Needs review" : "Unavailable");
   setText("runtimePopoverState", status?.runtimeReadable ? "Runtime snapshot available" : "Attention required");
   const runtimeReadable = Boolean(status?.runtimeReadable);
-  setText("runtimeChainSummary", runtimeReadable
-    ? status.chainsProgressing ? "Progressing" : "Progress check pending"
-    : "Runtime is not readable");
-  setText("runtimeChainA", `A #${formatInteger(status?.chains?.A?.blockNumber)}`);
-  setText("runtimeChainB", `B #${formatInteger(status?.chains?.B?.blockNumber)}`);
+  const chainStates = [status?.chains?.A?.liveness, status?.chains?.B?.liveness];
+  const chainSummary = status?.chainsProgressing ? "Progressing"
+    : chainStates.includes("stalled") ? "Block production stalled"
+      : chainStates.includes("unavailable") ? "Chain data unavailable" : "Progress check pending";
+  setText("runtimeChainSummary", runtimeReadable ? chainSummary : "Runtime is not readable");
+  setText("runtimeChainA", `A ${blockLabel(status?.chains?.A?.blockNumber)}`);
+  setText("runtimeChainB", `B ${blockLabel(status?.chains?.B?.blockNumber)}`);
   setText("runtimeQuorumSummary", runtimeReadable
     ? status.attestorQuorumReady ? "Quorum ready" : "Quorum unavailable"
     : "Checkpoint services unavailable");
@@ -422,10 +424,14 @@ function renderOverview(status) {
   setText("debtBalance", compactAmount(status.balances.outstandingDebt));
   setText("healthFactor", health.value);
   setText("healthLabel", health.label);
-  setText("overviewChainABlock", `#${formatInteger(status.chains.A.blockNumber)}`);
-  setText("overviewChainBBlock", `#${formatInteger(status.chains.B.blockNumber)}`);
+  setText("overviewChainABlock", blockLabel(status.chains.A.blockNumber));
+  setText("overviewChainBBlock", blockLabel(status.chains.B.blockNumber));
   element("overviewMessage").hidden = true;
   element("overviewChainHeights").hidden = false;
+}
+
+function blockLabel(height) {
+  return height == null ? formatInteger(height) : `#${formatInteger(height)}`;
 }
 
 function renderOverviewMessage(message) {
@@ -455,11 +461,13 @@ function renderIdentity(status) {
   setStatusTone("identityBStatus", identityB?.active);
   setText("identityAAccount", shortHash(status.participants?.sourceCustomer || "-"));
   setText("identityBAccount", shortHash(status.participants?.destinationCustomer || "-"));
-  setText("identityGovernance", governanceReady ? "Enforced" : "Review");
+  const governanceDelayA = status.governance?.delaySeconds?.A;
+  const governanceDelayB = status.governance?.delaySeconds?.B;
+  setText("identityGovernance", governanceReady ? "Enforced" : governanceDelayA == null ? "Unavailable" : "Review");
   setStatusTone("identityGovernance", governanceReady);
   setText(
     "identityGovernanceDelay",
-    `${status.governance?.delaySeconds?.A || "-"}s Bank A · ${status.governance?.delaySeconds?.B || "-"}s Bank B`,
+    `${governanceDelayA == null ? "Unavailable" : `${governanceDelayA}s`} Bank A · ${governanceDelayB == null ? "Unavailable" : `${governanceDelayB}s`} Bank B`,
   );
   setText(
     "identityQuorum",
@@ -484,9 +492,9 @@ function renderRoute(status) {
   const relayReady = status.relayerHealthy && status.attestorQuorumReady;
   element("routeCanonical").closest(".route-visual").classList.toggle("is-review", !relayReady);
   setText("routePhase", relayReady ? "Ready" : "Needs review");
-  setText("routeCanonical", `${compactAmount(status.balances.canonicalAvailable)} aBANK`);
+  setText("routeCanonical", compactAmount(status.balances.canonicalAvailable, "aBANK"));
   setText("routeVoucher", `${compactAmount(status.balances.voucherAvailable)} vA`);
-  setText("bridgeAvailable", `${compactAmount(status.balances.canonicalAvailable)} aBANK`);
+  setText("bridgeAvailable", compactAmount(status.balances.canonicalAvailable, "aBANK"));
   setText(
     "relayRouteStatus",
     relayReady
@@ -567,8 +575,8 @@ function renderLending(status) {
   setText("activeCollateral", compactAmount(status.balances.activeCollateral));
   setText("availableBorrow", compactAmount(risk.availableBorrow));
   setText("creditBalance", compactAmount(status.balances.creditAvailable));
-  setText("collateralValue", `${compactAmount(risk.collateralValue)} bCASH`);
-  setText("liquidationValue", `${compactAmount(risk.liquidationThresholdValue)} bCASH`);
+  setText("collateralValue", compactAmount(risk.collateralValue, "bCASH"));
+  setText("liquidationValue", compactAmount(risk.liquidationThresholdValue, "bCASH"));
   setText("collateralFactor", `${formatBps(risk.collateralFactorBps)}%`);
   setText("poolLiquidity", `${compactAmount(status.balances.poolLiquidity)} bCASH`);
   setText("originationPrincipal", `${compactAmount(risk.originationPrincipalDebt)} bCASH`);
@@ -591,13 +599,17 @@ function renderLending(status) {
 
 function renderSettlement(status) {
   setText("returnVoucherBalance", `${compactAmount(status.balances.voucherAvailable)} vA`);
-  setText("returnCanonicalBalance", `${compactAmount(status.balances.canonicalAvailable)} aBANK`);
+  setText("returnCanonicalBalance", compactAmount(status.balances.canonicalAvailable, "aBANK"));
   setText("returnAvailable", `${compactAmount(status.balances.voucherAvailable)} vA`);
   const debt = tokenUnits(status.balances.outstandingDebt);
   const collateral = tokenUnits(status.balances.activeCollateral);
   const guard = element("settlementGuardTitle")?.closest(".settlement-guard");
-  guard?.classList.toggle("is-ready", debt === 0n && collateral === 0n);
-  if (debt > 0) {
+  const positionReadable = status.balances.outstandingDebt != null && status.balances.activeCollateral != null;
+  guard?.classList.toggle("is-ready", positionReadable && debt === 0n && collateral === 0n && status.chains.A.readable !== false);
+  if (!positionReadable) {
+    setText("settlementGuardTitle", "Position unavailable");
+    setText("settlementGuardCopy", "Wait until the Bank B position can be read.");
+  } else if (debt > 0) {
 
     setText("settlementGuardTitle", "Outstanding debt remains");
     setText(
@@ -608,6 +620,9 @@ function renderSettlement(status) {
 
     setText("settlementGuardTitle", "Collateral is still active");
     setText("settlementGuardCopy", "Withdraw voucher collateral from the lending pool before settlement.");
+  } else if (status.chains.A.readable === false) {
+    setText("settlementGuardTitle", "Bank A unavailable");
+    setText("settlementGuardCopy", "Wait until Bank A custody can be read before settlement.");
   } else {
 
     setText("settlementGuardTitle", "Position is clear");
@@ -627,7 +642,8 @@ function renderEvidence(status) {
   setText("quorumEvidence", `${topology.attestorThreshold}-of-${topology.configuredAttestors}`);
   setText("attestorEvidence", `${status.relay.activeAttestors} local attestor endpoints listening`);
   setText("governanceEvidence", titleCase(status.governance.mode));
-  setText("governanceDelay", `${status.governance.delaySeconds.A}s minimum delay`);
+  const governanceDelay = status.governance.delaySeconds.A;
+  setText("governanceDelay", governanceDelay == null ? "Unavailable" : `${governanceDelay}s minimum delay`);
   setText("relayEvidence", `${status.relay.completedMessages} completed`);
   setText("pendingEvidence", `${status.relay.pendingMessages} pending messages`);
   setText("chainAId", status.chains.A.chainId);
@@ -791,7 +807,8 @@ function renderJourney(status) {
   setText("identityStepStatus", status.participants.identity.A.active && status.participants.identity.B.active ? "Active" : "Review");
   setText("transferStepStatus", transferObserved ? "Settled" : stage === "transfer" ? "Ready" : "Waiting");
   setText("lendingStepStatus", lendingObserved ? "Active" : stage === "lend" ? "Ready" : "Waiting");
-  setText("positionStepStatus", tokenUnits(status.balances.outstandingDebt) > 0n ? "Open" : hasAction("borrow") ? "Repaid" : "Waiting");
+  const debt = status.balances.outstandingDebt;
+  setText("positionStepStatus", debt == null ? "Unavailable" : tokenUnits(debt) > 0n ? "Open" : hasAction("borrow") ? "Repaid" : "Waiting");
   setText("returnStepStatus", hasAction("return") ? "Settled" : stage === "return" ? "Ready" : "Waiting");
   setText("evidenceStepStatus", evidenceStepLabel(currentEvidence));
 
@@ -901,7 +918,7 @@ function renderLendingAction() {
   setText("lendingLimitLabel", submitAction === "repayAll" ? "Exact outstanding balance" : config.limitLabel);
   setText(
     "lendingLimit",
-    `${compactAmount(submitAction === "repayAll" ? currentStatus?.balances?.outstandingDebt : config.limit(currentStatus))} ${config.unit}`,
+    compactAmount(submitAction === "repayAll" ? currentStatus?.balances?.outstandingDebt : config.limit(currentStatus), config.unit),
   );
   const submit = element("lendingSubmit");
   if (submit.dataset.action !== submitAction) {
@@ -914,7 +931,7 @@ function renderLendingAction() {
 
 function primeEmptyInputs(status) {
   const defaults = {
-    bridgeAmount: minTokenAmount("1000", status.balances.canonicalAvailable),
+    bridgeAmount: status.balances.canonicalAvailable == null ? null : minTokenAmount("1000", status.balances.canonicalAvailable),
     returnAmount: status.balances.voucherAvailable,
     lendingAmount: LENDING_MODES[lendingMode].limit(status),
   };
@@ -1121,7 +1138,7 @@ function clearActionRequest(action) {
 
 function setInputAmount(input, value, dirty) {
   if (!input) return;
-  input.value = normalizeTokenAmount(value);
+  input.value = value == null ? "" : normalizeTokenAmount(value);
   input.dataset.dirty = dirty ? "true" : "false";
 }
 

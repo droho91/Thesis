@@ -3,7 +3,7 @@ import { browserLaunchOptions } from "./scripts/verification/browser-options.mjs
 import { fixtureOrigin } from "./test/ui/fixture-environment.mjs";
 
 const desktopProjects = [
-  { name: "laptop-1100", viewport: { width: 1100, height: 600 }, grepInvert: /@behavior/ },
+  { name: "laptop-1100", viewport: { width: 1100, height: 600 }, grepInvert: /^(?!.*@repayment).*@behavior/ },
   { name: "desktop-1366", viewport: { width: 1366, height: 768 }, grepInvert: /@compact/ },
   { name: "desktop-1600", viewport: { width: 1600, height: 900 }, grepInvert: /@behavior|@compact/ },
   { name: "desktop-1920", viewport: { width: 1920, height: 1080 }, grepInvert: /@behavior|@compact/ },

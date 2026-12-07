@@ -362,6 +362,7 @@ contract PolicyControlledLendingPoolInvariantTest is StdInvariant, Test {
         );
 
         uint256 aggregateDebt = pool.accruedTotalBorrows();
+        if (borrowerDebtShares == 0) assertEq(aggregateDebt, 0, "closed debt book retains aggregate debt");
         uint256 debtDifference = aggregateDebt > borrowerDebtClaims
             ? aggregateDebt - borrowerDebtClaims
             : borrowerDebtClaims - aggregateDebt;

@@ -216,7 +216,7 @@ test("signed outbox durably binds request identity, nonce, raw transaction and h
   assert.equal(ethers.Transaction.from(recovered.outbox.rawTransaction).hash, recovered.outbox.transactionHash);
 });
 
-test("outbox staging is idempotent and a signed-unbroadcast request fences every new financial action", async (t) => {
+test("outbox staging is idempotent and a signed Bank A transfer fences new collateral actions", async (t) => {
   const context = await fixture();
   t.after(() => context.cleanup());
   const wallet = ethers.Wallet.createRandom();
@@ -243,6 +243,13 @@ test("outbox staging is idempotent and a signed-unbroadcast request fences every
     },
   );
   assert.equal(context.journal.get(otherRequestId), null);
+
+  const repaymentId = "request-2026-0003";
+  await context.journal.prepare(operation({ requestId: repaymentId, action: "repayAll", label: "Repay Bank B", lane: "Bank B" }));
+  assert.equal(context.journal.get(repaymentId).status, "prepared");
+  await assert.rejects(context.journal.prepare(operation({
+    requestId: "request-2026-0004", action: "repay", label: "Repay Bank B", lane: "Bank B",
+  })), (error) => error instanceof UnresolvedActionConflictError && error.blockingOperation.requestId === repaymentId);
 });
 
 test("broadcast attempt and exact raw transaction survive a crash-window restart", async (t) => {

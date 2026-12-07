@@ -21,6 +21,8 @@ jobs:
       - run: npm ci
       - run: npm run compile
       - run: npm test
+      - name: Verify pinned MPT proof corpus
+        run: npm run mpt:corpus:verify
       - run: npm run security:test
       - name: Generate isolated Besu config
         env:

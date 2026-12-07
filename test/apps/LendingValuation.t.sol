@@ -564,6 +564,115 @@ contract LendingValuationTest is Test {
         vm.stopPrank();
     }
 
+    function testFuzzLastDebtClosureReconcilesRoundedAggregateReceivable(bool withReserves, bool byLiquidation) public {
+        lendingPool.setInterestRateModel(5_000, 8_000, 0, 0);
+        if (!withReserves) lendingPool.setReserveFactor(0);
+        voucher.mintWithPolicy(bob, address(canonicalAsset), SOURCE_CHAIN_A, 100 ether, PACKET_TWO);
+        uint256 principal = 10 ether + 1 wei;
+        vm.startPrank(alice);
+        voucher.approve(address(lendingPool), 100 ether);
+        lendingPool.depositCollateral(100 ether);
+        lendingPool.borrow(principal);
+        debtAsset.approve(address(lendingPool), type(uint256).max);
+        vm.stopPrank();
+        vm.startPrank(bob);
+        voucher.approve(address(lendingPool), 100 ether);
+        lendingPool.depositCollateral(100 ether);
+        lendingPool.borrow(principal);
+        debtAsset.approve(address(lendingPool), type(uint256).max);
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + 365 days);
+        lendingPool.accrueInterest();
+        uint256 combinedDebt = lendingPool.debtOf(alice) + lendingPool.debtOf(bob);
+        assertEq(lendingPool.totalBorrows() - combinedDebt, 1 wei);
+        uint256 reservesBefore = lendingPool.totalReserves();
+        uint256 assetsBefore = lendingPool.totalAssets();
+        uint256 badDebtBefore = lendingPool.totalBadDebt();
+        debtAsset.mint(alice, 5 ether);
+        debtAsset.mint(bob, 5 ether);
+
+        vm.prank(alice);
+        lendingPool.repayAll();
+        assertGt(lendingPool.totalDebtShares(), 0);
+        assertEq(lendingPool.totalReserves(), reservesBefore);
+        if (byLiquidation) {
+            lendingPool.grantRole(lendingPool.LIQUIDATOR_ROLE(), liquidator);
+            lendingPool.setLiquidationConfig(10_000, 500);
+            oracle.setPrice(address(voucher), 0.18 ether);
+            oracle.setPrice(address(debtAsset), 1 ether);
+            PolicyControlledLendingPool.LiquidationPreview memory preview = lendingPool.previewLiquidation(bob, type(uint256).max);
+            assertTrue(preview.executable);
+            assertEq(preview.remainingDebt, 0);
+            debtAsset.mint(liquidator, preview.actualRepayAmount);
+            uint256 cashBefore = lendingPool.totalCash();
+            vm.startPrank(liquidator);
+            debtAsset.approve(address(lendingPool), preview.actualRepayAmount);
+            lendingPool.liquidate(bob, type(uint256).max);
+            vm.stopPrank();
+            assertEq(lendingPool.totalCash() - cashBefore, preview.actualRepayAmount);
+            assertEq(voucher.balanceOf(liquidator), preview.seizedCollateral);
+            vm.prank(liquidator);
+            vm.expectRevert();
+            lendingPool.liquidate(bob, type(uint256).max);
+        } else {
+            vm.prank(bob);
+            lendingPool.repayAll();
+        }
+
+        assertEq(lendingPool.totalDebtShares(), 0);
+        assertEq(lendingPool.totalBorrows(), 0);
+        assertEq(lendingPool.totalReserves(), withReserves ? reservesBefore - 1 wei : 0);
+        assertEq(lendingPool.totalAssets(), withReserves ? assetsBefore : assetsBefore - 1 wei);
+        assertEq(lendingPool.totalBadDebt(), badDebtBefore);
+        uint256 closedIndex = lendingPool.borrowIndexE18();
+        vm.warp(block.timestamp + 1 days);
+        (uint256 interest, uint256 reserves) = lendingPool.accrueInterest();
+        assertEq(interest + reserves, 0);
+        assertEq(lendingPool.borrowIndexE18(), closedIndex);
+    }
+
+    function testThirdPartyRepaymentAfterInterestRejectsAZeroSharePaymentThenReleasesCollateralWithStaleOracle() public {
+        lendingPool.setInterestRateModel(5_000, 8_000, 0, 0);
+        vm.startPrank(alice);
+        voucher.approve(address(lendingPool), 100 ether);
+        lendingPool.depositCollateral(100 ether);
+        lendingPool.borrow(40 ether);
+        vm.stopPrank();
+        vm.warp(block.timestamp + 365 days);
+        lendingPool.accrueInterest();
+        uint256 initialShares = lendingPool.debtShares(alice);
+        uint256 initialDebt = lendingPool.debtOf(alice);
+        uint256 initialCash = lendingPool.totalCash();
+        debtAsset.mint(bob, initialDebt);
+        vm.prank(alice);
+        vm.expectRevert(bytes("PRICE_STALE"));
+        lendingPool.withdrawCollateral(1 wei);
+        vm.startPrank(bob);
+        debtAsset.approve(address(lendingPool), initialDebt);
+        vm.expectRevert(bytes("REPAYMENT_BELOW_ONE_SHARE"));
+        lendingPool.repayFor(alice, 1 wei);
+        assertEq(lendingPool.debtShares(alice), initialShares);
+        assertEq(lendingPool.totalCash(), initialCash);
+        uint256 partialPayment = lendingPool.repayFor(alice, 1 ether);
+        assertLe(partialPayment, 1 ether);
+        assertGt(partialPayment, 0);
+        assertEq(initialDebt - lendingPool.debtOf(alice), partialPayment);
+        assertLt(lendingPool.debtShares(alice), initialShares);
+        uint256 secondPayment = lendingPool.repayFor(alice, 1 ether);
+        assertLe(secondPayment, 1 ether);
+        assertEq(initialDebt - lendingPool.debtOf(alice), partialPayment + secondPayment);
+        assertEq(lendingPool.repayFor(alice, initialDebt), initialDebt - partialPayment - secondPayment);
+        vm.stopPrank();
+        assertEq(lendingPool.totalCash() - initialCash, initialDebt);
+        assertEq(lendingPool.debtShares(alice), 0);
+        assertEq(lendingPool.originationPrincipalDebt(alice), 0);
+        assertEq(policy.accountOriginationPrincipalOutstanding(alice), 0);
+        vm.prank(alice);
+        lendingPool.withdrawCollateral(100 ether);
+        assertEq(lendingPool.collateralBalance(alice), 0);
+    }
+
     function testRepayMoreThanDebtSafelyCapsPayment() public {
         vm.startPrank(alice);
         voucher.approve(address(lendingPool), 100 ether);
@@ -904,7 +1013,7 @@ contract LendingValuationTest is Test {
         );
         harness.grantRole(harness.LIQUIDATOR_ROLE(), liquidator);
         policy.grantRole(policy.POLICY_APP_ROLE(), address(harness));
-        harness.setDebtPosition(alice, 70 ether, 70 ether, 0);
+        harness.setDebtPosition(alice, 70 ether, 70 ether + 1 wei, 0);
 
         uint256 badDebtBefore = harness.totalBadDebt();
         vm.prank(liquidator);
@@ -912,6 +1021,7 @@ contract LendingValuationTest is Test {
 
         assertEq(absorbed, 70 ether);
         assertEq(harness.debtOf(alice), 0);
+        assertEq(harness.totalDebtShares(), 0);
         assertEq(harness.totalBorrows(), 0);
         assertEq(harness.totalBadDebt(), badDebtBefore + 70 ether);
     }

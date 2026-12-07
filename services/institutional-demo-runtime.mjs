@@ -23,6 +23,7 @@ import {
 import {
   INSTITUTIONAL_DEMO_STATE_PATH,
   INSTITUTIONAL_DEPLOYMENT_PATH,
+  assertDeploymentCode,
   createViewContracts,
   loadViewArtifacts,
   parseActionAmount,
@@ -93,10 +94,29 @@ export {
 };
 
 export class InstitutionalDemoRuntime {
-  constructor({ logger = console, activityWriter = writeJsonAtomic } = {}) {
+  constructor({
+    logger = console,
+    activityWriter = writeJsonAtomic,
+    deploymentPath = INSTITUTIONAL_DEPLOYMENT_PATH,
+    attestorSecretsPath = ATTESTOR_SECRETS_PATH,
+    activityPath = INSTITUTIONAL_DEMO_STATE_PATH,
+    runtimeRoot = RUNTIME_ROOT,
+    createProvider = providerForRpc,
+    createSigner = signerForRpc,
+    startAttestors = startAttestorCluster,
+    startRelay = createRelayRuntime,
+  } = {}) {
     if (typeof activityWriter !== "function") throw new TypeError("activityWriter must be a function");
     this.logger = logger;
     this.activityWriter = activityWriter;
+    this.deploymentPath = deploymentPath;
+    this.attestorSecretsPath = attestorSecretsPath;
+    this.activityPath = activityPath;
+    this.runtimeRoot = runtimeRoot;
+    this.createProvider = createProvider;
+    this.createSigner = createSigner;
+    this.startAttestors = startAttestors;
+    this.startRelay = startRelay;
     this.initializing = null;
     this.context = null;
     this.activity = null;
@@ -104,6 +124,8 @@ export class InstitutionalDemoRuntime {
     this.executionTracker = new ActiveExecutionTracker();
     this.relayTimer = null;
     this.relayTickPromise = null;
+    this.relayStartupPromise = null;
+    this.nextRelayStartupAt = 0;
     this.readinessState = { chainProgress: {} };
     this.relayHealth = {
       lastAttemptAt: null,
@@ -129,8 +151,9 @@ export class InstitutionalDemoRuntime {
       const status = await readInstitutionalStatus({
         ...context,
         activity: this.activity,
-        relayJournal: context.relay.journal,
-        activeAttestors: context.attestorCluster.nodes.filter((node) => node.server?.listening).length,
+        relayJournal: context.relay?.journal,
+        activeAttestors: context.attestorCluster?.nodes.filter((node) => node.server?.listening).length ?? 0,
+        bankAReadTimeoutMs: 1_000,
         readinessState: this.readinessState,
         relayHealth: this.relayHealth,
         activeOperation: this.publicActiveOperation(),
@@ -258,7 +281,10 @@ export class InstitutionalDemoRuntime {
 
       const before = await this.status();
       const readinessMessage = actionReadinessMessage(action, before);
-      if (readinessMessage) throw httpError(503, readinessMessage);
+      if (readinessMessage) {
+        if (existing) throw journalOperationHttpError(503, readinessMessage, existing);
+        throw httpError(503, readinessMessage);
+      }
       const amount = existing
         ? ethers.parseUnits(existing.amount, 18)
         : actionAmount(action, request.amount, before);
@@ -371,6 +397,7 @@ export class InstitutionalDemoRuntime {
     this.recoveryTimer = null;
     if (this.recoveryPromise) await this.recoveryPromise.catch(() => {});
     await this.executionTracker.waitForIdle();
+    if (this.relayStartupPromise) await this.relayStartupPromise;
 
     const context = this.context;
     this.context = null;
@@ -389,12 +416,11 @@ export class InstitutionalDemoRuntime {
   }
 
   async #initialize() {
-    const [manifest, secrets, activity] = await Promise.all([
-      readJson(INSTITUTIONAL_DEPLOYMENT_PATH),
-      readJson(ATTESTOR_SECRETS_PATH),
-      readJsonIfExists(INSTITUTIONAL_DEMO_STATE_PATH),
+    const [manifest, activity] = await Promise.all([
+      readJson(this.deploymentPath),
+      readJsonIfExists(this.activityPath),
     ]);
-    validateDeployment(manifest, secrets);
+    validateDeployment(manifest);
     this.readinessState = { chainProgress: {} };
     this.relayHealth = { lastAttemptAt: null, lastHealthyAt: null, lastError: null };
     const runtimeKey = `${manifest.chains.A.contracts.gateway.address.slice(2, 10)}-${manifest.chains.B.contracts.gateway.address.slice(2, 10)}`;
@@ -402,69 +428,28 @@ export class InstitutionalDemoRuntime {
       ? activity
       : emptyActivity(runtimeKey);
 
-    let context = null;
-    const partial = { providers: null, users: null, owners: null, relayers: null };
+    const context = { manifest, runtimeDirectory: resolve(this.runtimeRoot, runtimeKey), providers: {}, users: {} };
     try {
-      const providers = {};
-      partial.providers = providers;
-      providers.A = providerForRpc(manifest.chains.A.rpc);
-      providers.B = providerForRpc(manifest.chains.B.rpc);
-      const users = {};
-      partial.users = users;
-      users.A = await signerForRpc(manifest.chains.A.rpc, "A", 1);
-      users.B = await signerForRpc(manifest.chains.B.rpc, "B", 1);
-      const owners = {};
-      partial.owners = owners;
-      owners.B = await signerForRpc(manifest.chains.B.rpc, "B", 0);
-      const relayers = {};
-      partial.relayers = relayers;
-      relayers.A = await signerForRpc(manifest.chains.A.rpc, "A", 2);
-      relayers.B = await signerForRpc(manifest.chains.B.rpc, "B", 2);
-      const artifacts = {
+      context.providers.A = this.createProvider(manifest.chains.A.rpc);
+      context.providers.B = this.createProvider(manifest.chains.B.rpc);
+      await assertRuntimeChain(context.providers.B, manifest.chains.B.chainId, "B");
+      context.users.B = await this.createSigner(manifest.chains.B.rpc, "B", 1);
+      await assertRuntimeSigner(context.users.B, manifest, "B", "user");
+      await assertDeploymentCode(manifest, context.providers, "B");
+      context.artifacts = {
         ...await loadViewArtifacts(),
         app: await loadArtifact("apps/InstitutionalCollateralApp.sol", "InstitutionalCollateralApp"),
       };
-      const contracts = createActionContracts({ manifest, providers, users, owners, artifacts });
-      const runtimeDirectory = resolve(RUNTIME_ROOT, runtimeKey);
-      await mkdir(runtimeDirectory, { recursive: true });
-      const actionJournal = await InstitutionalActionJournal.open(resolve(runtimeDirectory, "action-journal.json"));
-      partial.actionJournal = actionJournal;
-
-      await ensurePoolLiquidity(contracts, manifest.accounts.B.owner);
-      const attestorCluster = await startAttestorCluster({
-        manifest,
-        secrets,
-        providers,
-        runtimeDirectory,
-        logger: this.logger,
-      });
-      partial.attestorCluster = attestorCluster;
-      const relay = await createRelayRuntime({
-        manifest,
-        relayers,
-        endpoints: attestorCluster.endpoints,
-        runtimeDirectory,
-      });
-      partial.relay = relay;
-      context = {
-        manifest,
-        secrets,
-        providers,
-        users,
-        owners,
-        relayers,
-        artifacts,
-        contracts,
-        attestorCluster,
-        relay,
-        actionJournal,
-      };
+      context.contracts = createActionContracts(context);
+      await mkdir(context.runtimeDirectory, { recursive: true });
+      context.actionJournal = await InstitutionalActionJournal.open(resolve(context.runtimeDirectory, "action-journal.json"));
       this.context = context;
+      this.nextRelayStartupAt = 0;
       this.relayTimer = setInterval(() => {
         this.#tickRelay().catch((error) => this.logger.error?.(`[institutional-ui] relay tick: ${compactError(error)}`));
       }, RELAY_POLL_MS);
       this.relayTimer.unref?.();
-      await this.#tickRelay();
+      this.#tickRelay().catch((error) => this.logger.error?.(`[institutional-ui] relay tick: ${compactError(error)}`));
       this.#scheduleActionRecovery();
       return context;
     } catch (initializationError) {
@@ -474,7 +459,7 @@ export class InstitutionalDemoRuntime {
         await this.relayTickPromise.catch(() => {});
       }
       if (this.context === context) this.context = null;
-      const cleanupErrors = await closeRuntimeResources(context || partial);
+      const cleanupErrors = await closeRuntimeResources(context);
       if (cleanupErrors.length > 0) {
         throw new AggregateError(
           [initializationError, ...cleanupErrors],
@@ -482,6 +467,39 @@ export class InstitutionalDemoRuntime {
         );
       }
       throw initializationError;
+    }
+  }
+
+  async #initializeRelay(context) {
+    const { manifest, providers, runtimeDirectory } = context;
+    const startup = { users: {}, owners: {}, relayers: {} };
+    try {
+      const secrets = await readJson(this.attestorSecretsPath);
+      validateAttestorSecrets(manifest, secrets);
+      await assertRuntimeChain(providers.A, manifest.chains.A.chainId, "A");
+      await assertDeploymentCode(manifest, providers, "A", { retries: 0 });
+      startup.users.A = await this.createSigner(manifest.chains.A.rpc, "A", 1);
+      await assertRuntimeSigner(startup.users.A, manifest, "A", "user");
+      startup.owners.B = await this.createSigner(manifest.chains.B.rpc, "B", 0);
+      await assertRuntimeSigner(startup.owners.B, manifest, "B", "owner");
+      for (const key of ["A", "B"]) {
+        startup.relayers[key] = await this.createSigner(manifest.chains[key].rpc, key, 2);
+        await assertRuntimeSigner(startup.relayers[key], manifest, key, "relayer");
+      }
+      const users = { ...context.users, ...startup.users };
+      const contracts = createActionContracts({ ...context, users, owners: startup.owners });
+      await ensurePoolLiquidity(contracts, manifest.accounts.B.owner);
+      startup.attestorCluster = await this.startAttestors({ manifest, secrets, providers, runtimeDirectory, logger: this.logger });
+      startup.relay = await this.startRelay({
+        manifest, relayers: startup.relayers, endpoints: startup.attestorCluster.endpoints, runtimeDirectory,
+      });
+      Object.assign(context, startup, { users, contracts });
+    } catch (error) {
+      const cleanupErrors = await closeRuntimeResources(startup, Object.values(providers));
+      if (cleanupErrors.length > 0) {
+        throw new AggregateError([error, ...cleanupErrors], "Relay startup failed and its resources could not be released");
+      }
+      throw error;
     }
   }
 
@@ -707,7 +725,19 @@ export class InstitutionalDemoRuntime {
   }
 
   async #tickRelay() {
-    if (!this.context?.relay?.engine) return;
+    if (this.closing || !this.context) return;
+    if (!this.context.relay) {
+      if (!this.relayStartupPromise && Date.now() >= this.nextRelayStartupAt) {
+        this.relayStartupPromise = this.#initializeRelay(this.context)
+          .catch((error) => {
+            this.relayHealth.lastError = compactError(error);
+            this.nextRelayStartupAt = Date.now() + Math.max(RELAY_POLL_MS, 2_000);
+          })
+          .finally(() => { this.relayStartupPromise = null; });
+      }
+      if (this.relayStartupPromise) await this.relayStartupPromise;
+    }
+    if (this.closing || !this.context?.relay?.engine) return;
     if (!this.relayTickPromise) {
       this.relayHealth.lastAttemptAt = new Date().toISOString();
       this.relayTickPromise = this.context.relay.engine.tick()
@@ -754,6 +784,8 @@ export class InstitutionalDemoRuntime {
     const context = this.context;
     const recovery = recoverUnresolvedActionJournal({
       actionJournal: context.actionJournal,
+      shouldRecover: ({ action }) => !["bridge", "return"].includes(action)
+        || Boolean(context.relay && this.relayHealth.lastHealthyAt && !this.relayHealth.lastError),
       executeAction: (request) => this.execute(request),
       onError: (error, operation) => {
         this.lastRecoveryError = {
@@ -782,7 +814,7 @@ export class InstitutionalDemoRuntime {
     } finally {
       if (this.recoveryPromise === recovery) this.recoveryPromise = null;
       if (!this.closing && this.context === context && context.actionJournal.unresolved().length > 0) {
-        this.#scheduleActionRecovery(recoveryBackoffMilliseconds(this.recoveryFailureCount));
+        this.#scheduleActionRecovery(recoveryBackoffMilliseconds(Math.max(1, this.recoveryFailureCount)));
       }
     }
   }
@@ -820,7 +852,7 @@ export class InstitutionalDemoRuntime {
     state.updatedAt = new Date().toISOString();
     this.activity = state;
     try {
-      await this.activityWriter(INSTITUTIONAL_DEMO_STATE_PATH, state);
+      await this.activityWriter(this.activityPath, state);
       return true;
     } catch (error) {
       this.logger.error?.(`[institutional-ui] activity projection: ${compactError(error)}`);
@@ -861,17 +893,17 @@ function createActionContracts({ manifest, providers, users, owners, artifacts }
   const view = createViewContracts(manifest, providers, artifacts);
   return {
     ...view,
-    collateralAppA: new ethers.Contract(address("A", "collateralApp"), artifacts.app.abi, users.A),
+    collateralAppA: new ethers.Contract(address("A", "collateralApp"), artifacts.app.abi, users.A ?? providers.A),
     collateralAppB: new ethers.Contract(address("B", "collateralApp"), artifacts.app.abi, users.B),
-    gatewayA: new ethers.Contract(address("A", "gateway"), artifacts.gateway.abi, users.A),
+    gatewayA: view.gatewayA,
     gatewayB: new ethers.Contract(address("B", "gateway"), artifacts.gateway.abi, users.B),
-    canonicalTokenA: new ethers.Contract(address("A", "canonicalToken"), artifacts.token.abi, users.A),
-    escrowVaultA: new ethers.Contract(address("A", "escrowVault"), artifacts.escrow.abi, users.A),
+    canonicalTokenA: view.canonicalTokenA.connect(users.A ?? providers.A),
+    escrowVaultA: view.escrowVaultA,
     voucherTokenB: new ethers.Contract(address("B", "voucherToken"), artifacts.voucher.abi, users.B),
     debtTokenB: new ethers.Contract(address("B", "debtToken"), artifacts.token.abi, users.B),
     lendingPoolB: new ethers.Contract(address("B", "lendingPool"), artifacts.lending.abi, users.B),
-    debtTokenBOwner: new ethers.Contract(address("B", "debtToken"), artifacts.token.abi, owners.B),
-    lendingPoolBOwner: new ethers.Contract(address("B", "lendingPool"), artifacts.lending.abi, owners.B),
+    debtTokenBOwner: owners && view.debtTokenB.connect(owners.B),
+    lendingPoolBOwner: owners && view.lendingPoolB.connect(owners.B),
   };
 }
 
@@ -1089,21 +1121,38 @@ function allowedCheckpointDomains(manifest) {
   }));
 }
 
-function validateDeployment(manifest, secrets) {
+function validateDeployment(manifest) {
   if (manifest.version !== "institutional-deployment-v2" || manifest.status !== "ready") {
     throw new Error("Run npm run institutional:deploy before starting the institutional UI");
   }
   if (manifest.securityProfile.governanceMode !== "timelock-enforced") {
     throw new Error("Run npm run institutional:governance before starting the institutional UI");
   }
+}
+
+function validateAttestorSecrets(manifest, secrets) {
   if (secrets.version !== "institutional-attestor-secrets-v1" || secrets.attestors?.length !== 4) {
     throw new Error("Institutional attestor secrets are missing or invalid");
   }
   const expected = new Set(manifest.securityProfile.attestors.map((address) => ethers.getAddress(address)));
   for (const entry of secrets.attestors) {
     const wallet = new ethers.Wallet(entry.privateKey);
-    if (!expected.has(wallet.address)) throw new Error(`Attestor ${wallet.address} is not configured`);
+    if (!expected.delete(wallet.address)) throw new Error(`Attestor ${wallet.address} is not configured or is duplicated`);
   }
+  if (expected.size > 0) throw new Error("Configured attestors are missing");
+}
+
+async function assertRuntimeChain(provider, chainId, key) {
+  const network = await provider.getNetwork();
+  if (network.chainId !== BigInt(chainId)) throw new Error(`Bank ${key} RPC chain ${network.chainId} does not match ${chainId}`);
+}
+
+async function assertRuntimeSigner(signer, manifest, key, role) {
+  const address = ethers.getAddress(await signer.getAddress());
+  if (address !== ethers.getAddress(manifest.accounts[key][role])) {
+    throw new Error(`Bank ${key} ${role} signer does not match the deployment manifest`);
+  }
+  await assertRuntimeChain(signer.provider, manifest.chains[key].chainId, key);
 }
 
 async function ensureAllowance(token, spender, owner, required) {
@@ -1174,7 +1223,7 @@ async function closeAttestorNodes(nodes) {
   return errors;
 }
 
-export async function closeRuntimeResources(context) {
+export async function closeRuntimeResources(context, retainedProviders = []) {
   if (!context) return [];
   const errors = [];
   for (const resource of [context.attestorCluster, context.relay?.journal, context.actionJournal]) {
@@ -1194,7 +1243,7 @@ export async function closeRuntimeResources(context) {
   }
   const providerResults = await Promise.allSettled(
     [...providers]
-      .filter((provider) => typeof provider?.destroy === "function")
+      .filter((provider) => !retainedProviders.includes(provider) && typeof provider?.destroy === "function")
       .map((provider) => Promise.resolve().then(() => provider.destroy())),
   );
   errors.push(...providerResults.filter((result) => result.status === "rejected").map((result) => result.reason));

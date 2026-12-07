@@ -112,6 +112,7 @@ contract PolicyControlledLendingPool is AccessControl, Pausable, ReentrancyGuard
     event CollateralWithdrawn(address indexed user, uint256 amount);
     event Borrowed(address indexed user, uint256 amount, uint256 shares);
     event Repaid(address indexed payer, address indexed borrower, uint256 amount, uint256 shares);
+    event DebtRoundingReconciled(uint256 residual, uint256 reservesUsed, uint256 supplierAdjustment);
     event CollateralFactorUpdated(uint256 oldFactorBps, uint256 newFactorBps);
     event LiquidationThresholdUpdated(uint256 oldThresholdBps, uint256 newThresholdBps);
     event CollateralHaircutUpdated(uint256 oldHaircutBps, uint256 newHaircutBps);
@@ -455,6 +456,7 @@ contract PolicyControlledLendingPool is AccessControl, Pausable, ReentrancyGuard
         if (collateralBalance[borrower] == 0) {
             badDebtWrittenOff = _recognizeRemainingBadDebt(borrower);
         }
+        _reconcileClosedDebtBook();
 
         emit PositionLiquidated(
             borrower,
@@ -479,6 +481,7 @@ contract PolicyControlledLendingPool is AccessControl, Pausable, ReentrancyGuard
         require(collateralBalance[borrower] == 0, "COLLATERAL_REMAINING");
         require(debtOf(borrower) > 0, "NO_DEBT");
         badDebtWrittenOff = _recognizeRemainingBadDebt(borrower);
+        _reconcileClosedDebtBook();
     }
 
     function withdrawReserves(address to, uint256 amount)
@@ -658,6 +661,7 @@ contract PolicyControlledLendingPool is AccessControl, Pausable, ReentrancyGuard
         require(payment > 0, "REPAYMENT_BELOW_ONE_SHARE");
         _applyRepayment(borrower, currentDebt, payment, sharesBurned);
         _transferFromExact(debtToken, payer, payment);
+        _reconcileClosedDebtBook();
     }
 
     function _repaymentQuote(address borrower, uint256 currentDebt, uint256 index, uint256 limit)
@@ -695,6 +699,19 @@ contract PolicyControlledLendingPool is AccessControl, Pausable, ReentrancyGuard
         token.safeTransferFrom(from, address(this), amount);
         uint256 received = token.balanceOf(address(this)) - balanceBefore;
         require(received == amount, "FEE_ON_TRANSFER_UNSUPPORTED");
+    }
+
+    function _reconcileClosedDebtBook() internal {
+        uint256 residual = totalBorrows;
+        if (totalDebtShares != 0 || residual == 0) return;
+
+        // No borrower can pay the residual left by rounding the aggregate and individual debts separately.
+        // Offset it against reserves first. Any uncovered amount reduces supplier assets without marking a default.
+        totalBorrows = 0;
+        uint256 reservesUsed = Math.min(residual, totalReserves);
+        totalReserves -= reservesUsed;
+        emit DebtRoundingReconciled(residual, reservesUsed, residual - reservesUsed);
+        if (totalLiquidityShares > 0 && _totalAssets() == 0) _advanceLiquidityLossEpoch();
     }
 
     function _recognizeRemainingBadDebt(address borrower) internal returns (uint256 debtWrittenOff) {

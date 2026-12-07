@@ -1,11 +1,14 @@
 import { compactTokenAmount, formatBasisPoints } from "./token-amount.js";
 
-export function compactAmount(value) {
-  return compactTokenAmount(value ?? "0");
+export function compactAmount(value, unit = "") {
+  if (value == null) return "Unavailable";
+  const formatted = compactTokenAmount(value);
+  return unit ? `${formatted} ${unit}` : formatted;
 }
 
 export function formatInteger(value) {
-  const numeric = Number(value || 0);
+  if (value == null) return "Unavailable";
+  const numeric = Number(value);
   return Number.isFinite(numeric) ? numeric.toLocaleString("en-US", { maximumFractionDigits: 0 }) : "-";
 }
 

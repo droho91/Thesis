@@ -32,13 +32,14 @@ export class ActiveExecutionTracker {
   }
 }
 
-export async function recoverUnresolvedActionJournal({ actionJournal, executeAction, onError = null }) {
+export async function recoverUnresolvedActionJournal({ actionJournal, executeAction, onError = null, shouldRecover = () => true }) {
   if (!actionJournal || typeof actionJournal.unresolved !== "function") {
     throw new TypeError("Action recovery requires a journal with unresolved()");
   }
   if (typeof executeAction !== "function") throw new TypeError("Action recovery requires an executeAction function");
   const recovered = [];
   for (const operation of [...actionJournal.unresolved()].reverse()) {
+    if (!shouldRecover(operation)) continue;
     try {
       const result = await executeAction({
         requestId: operation.requestId,

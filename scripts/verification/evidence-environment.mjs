@@ -754,6 +754,8 @@ function assertCompleteLendingAndRefundEvidence(tests) {
     throw new Error("Lending scenario must show repayment of accrued interest");
   }
   assertEqual(tests.lending.remainingDebt, "0", "lending remaining debt");
+  if (tests.lending.remainingDebtShares != null) assertEqual(tests.lending.remainingDebtShares, "0", "lending remaining debt shares");
+  if (tests.lending.degradedRepayment != null) assertDegradedRepayment(tests.lending.degradedRepayment);
   assertEqual(tests.lending.remainingCollateral, "0", "lending remaining collateral");
   assertEqual(tests.lending.withdrawnAmount, tests.lending.collateralAmount, "lending collateral withdrawal");
   assertUniqueNormalizedValues([
@@ -774,6 +776,30 @@ function assertCompleteLendingAndRefundEvidence(tests) {
   assertEqual(refund.destinationVoucherDelta, "0", "timeout destination voucher balance delta");
   assertEqual(refund.destinationVoucherSupplyDelta, "0", "timeout destination voucher supply delta");
   assertEqual(refund.duplicateRefundDelta, "0", "timeout duplicate refund delta");
+}
+
+function assertDegradedRepayment(result) {
+  assertEqual(result.status, "passed", "degraded repayment result");
+  assertEqual(result.model, "bank-a-rpc-isolation", "degraded repayment fault model");
+  assertEqual(result.bankABlockDuringOutage, null, "Bank A block during the RPC outage");
+  for (const field of ["bankABlockAfterRecovery", "bankBBlockBeforeRestart", "bankBBlockAfterRestart"]) {
+    assertNonNegativeSafeInteger(result[field], `degraded repayment ${field}`);
+  }
+  if (result.bankBBlockAfterRestart <= result.bankBBlockBeforeRestart) {
+    throw new Error("Bank B must advance across the degraded runtime restart");
+  }
+  for (const field of ["collateralAmount", "borrowedAmount", "partialPayment", "finalPayment"]) {
+    assertPositiveDecimalString(result[field], `degraded repayment ${field}`);
+  }
+  assertEqual(result.replayedTransaction, result.partialRepaymentTransaction, "degraded repayment idempotent replay");
+  assertEqual(result.remainingDebt, "0", "degraded repayment remaining debt");
+  assertEqual(result.remainingDebtShares, "0", "degraded repayment remaining debt shares");
+  assertEqual(result.withdrawnAmount, result.collateralAmount, "degraded repayment collateral withdrawal");
+  assertHex32(result.recoveryMessageId, "Bank A recovery message ID");
+  const hashes = ["depositTransaction", "borrowTransaction", "staleValuationTransaction", "partialRepaymentTransaction",
+    "finalRepaymentTransaction", "withdrawalTransaction", "recoverySourceTransaction", "recoveryReceiveTransaction",
+    "recoveryAcknowledgementTransaction"].map((field) => assertHex32(result[field], `degraded repayment ${field}`));
+  assertUniqueNormalizedValues(hashes, "degraded repayment transaction hashes");
 }
 
 function assertIntegrationEnvironment(environment, effective) {

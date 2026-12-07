@@ -90,7 +90,7 @@ async function main() {
   await step("qbft-validator-availability", process.execPath, ["scripts/verification/qbft-fault-tolerance.mjs"]);
   await step("deploy-institutional", process.execPath, ["scripts/ops/deployment/deploy-stack.mjs"]);
   await step("governance-handoff", process.execPath, ["scripts/ops/deployment/finalize-governance.mjs"]);
-  await step("integration-chaos", process.execPath, ["scripts/verification/institutional-integration.mjs"]);
+  await step("integration-chaos", process.execPath, ["scripts/verification/institutional-integration.mjs", "--degraded-repayment"]);
 
   await collectEvidence();
   summary.completionProvenance = await collectRepositoryProvenance(baseEnvironment);
@@ -129,6 +129,9 @@ async function collectEvidence() {
     readJson(reportPaths.security),
   ]);
   validateCollectedEvidenceSecurityProfile({ deployment, fault, integration }, summary.securityProfile);
+  if (integration.tests.lending.degradedRepayment?.status !== "passed") {
+    throw new Error("Current evidence requires the live degraded repayment scenario");
+  }
   const [sourceSha256ByPath, hardhatPackage] = await Promise.all([
     hashSecurityScenarioSources(),
     readJson(resolve(process.cwd(), "node_modules/hardhat/package.json")),

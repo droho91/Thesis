@@ -110,23 +110,46 @@ test("status preserves the Bank B repayment balance when Bank A and valuation re
     "originationPrincipalDebt", "pausedActionMask", "accrualBacklogSeconds", "accrualBatchesRequired",
     "MAX_ACCRUAL_ELAPSED",
   ].map((method) => [method, positive]));
-  const status = await readInstitutionalStatus({
+  let now = 1_000;
+  let blockB = 10;
+  let bankAOnline = false;
+  let bankBOnline = true;
+  let valuationAvailable = false;
+  const runtime = {
     manifest: deployment,
     activity: { latest: null },
+    now: () => now,
+    readinessState: { chainProgress: {} },
+    livenessStaleMs: 5_000,
     providers: {
-      A: { getCode: async () => "0x01", getBlockNumber: async () => { throw new Error("Bank A offline"); } },
-      B: { getCode: async () => "0x01", getBlockNumber: async () => 10 },
+      A: {
+        getCode: async () => "0x01",
+        getBlockNumber: async () => {
+          if (!bankAOnline) throw new Error("Bank A offline");
+          return 10;
+        },
+      },
+      B: {
+        getCode: async () => "0x01",
+        getBlockNumber: async () => {
+          if (!bankBOnline) throw new Error("Bank B offline");
+          return blockB;
+        },
+      },
     },
     artifacts: {},
     contracts: {
-      canonicalTokenA: { balanceOf: positive },
+      canonicalTokenA: { balanceOf: async () => 0n },
       escrowVaultA: { totalEscrowed: positive },
       voucherTokenB: { balanceOf: positive },
       debtTokenB: { balanceOf: async () => ethers.parseEther("20") },
       lendingPoolB: {
         ...pool,
         debtOf: async () => ethers.parseEther("10"),
-        maxBorrow: async () => { throw new Error("PRICE_STALE"); },
+        maxBorrow: async () => {
+          if (!valuationAvailable) throw new Error("PRICE_STALE");
+          return 0n;
+        },
       },
       oracleB: { assetPriceE18: positive, assetPriceUpdatedAt: positive },
       gatewayA: { nextNonce: positive },
@@ -139,13 +162,64 @@ test("status preserves the Bank B repayment balance when Bank A and valuation re
       governanceB: { getMinDelay: positive },
       policyEngineB: { accountDefaulted: async () => false },
     },
-  });
+  };
+  const initial = await readInstitutionalStatus(runtime);
+  assert.equal(initial.repaymentStatus, "unknown");
+  assert.equal(initial.repaymentReady, false);
+
+  blockB += 1;
+  now += 1_000;
+  const status = await readInstitutionalStatus(runtime);
   assert.equal(status.repaymentReady, true);
   assert.equal(status.laneReady, false);
+  assert.equal(status.attestorQuorumReady, false);
+  assert.equal(status.relayerHealthy, false);
   assert.equal(status.chains.A.readable, false);
+  assert.equal(status.chains.A.trustedRemoteHeight, null);
+  assert.equal(status.gateway.nextNonceA, null);
+  assert.equal(status.participants.identity.A.code, null);
+  assert.equal(status.governance.delaySeconds.A, null);
   assert.equal(status.risk.valuationReady, false);
+  assert.equal(status.risk.maxBorrow, null);
+  assert.equal(status.risk.voucherPrice, null);
+  assert.equal(status.balances.canonicalAvailable, null);
+  assert.equal(status.balances.escrowed, null);
   assert.equal(status.balances.outstandingDebt, "10.0");
   assert.deepEqual(status.workflow, { stage: "manage", nextAction: "repay" });
+
+  now += 5_001;
+  const stalled = await readInstitutionalStatus(runtime);
+  assert.equal(stalled.runtimeReadable, true);
+  assert.equal(stalled.repaymentStatus, "stalled");
+  assert.equal(stalled.repaymentReady, false);
+  assert.deepEqual(stalled.workflow, { stage: "manage", nextAction: null });
+
+  bankBOnline = false;
+  const offline = await readInstitutionalStatus(runtime);
+  assert.equal(offline.repaymentStatus, "unavailable");
+  assert.equal(offline.repaymentReady, false);
+
+  bankBOnline = true;
+  assert.equal((await readInstitutionalStatus(runtime)).repaymentStatus, "unknown");
+  bankAOnline = true;
+  valuationAvailable = true;
+  blockB += 1;
+  const recovered = await readInstitutionalStatus(runtime);
+  assert.equal(recovered.repaymentStatus, "progressing");
+  assert.equal(recovered.repaymentReady, true);
+  assert.equal(recovered.risk.valuationReady, true);
+  assert.equal(recovered.risk.maxBorrow, "0.0");
+  assert.equal(recovered.balances.canonicalAvailable, "0.0");
+
+  let bankARequests = 0;
+  runtime.bankAReadTimeoutMs = 1;
+  runtime.providers.A.getNetwork = () => {
+    bankARequests += 1;
+    return new Promise(() => {});
+  };
+  const duringSlowA = await Promise.all([readInstitutionalStatus(runtime), readInstitutionalStatus(runtime)]);
+  assert.equal(bankARequests, 1);
+  assert.ok(duringSlowA.every((snapshot) => snapshot.repaymentReady && !snapshot.chains.A.readable));
 });
 
 test("status reads do not destroy providers owned by a long-lived runtime", async () => {

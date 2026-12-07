@@ -224,7 +224,7 @@ test("completed transfer keeps a dismissible notification", async ({ page }) => 
   await expect(toast).toHaveCount(0);
 });
 
-test("repayment Max closes the accrued debt while the cross-chain route is unavailable", { tag: "@behavior" }, async ({ page }) => {
+test("repayment Max closes the accrued debt while the cross-chain route is unavailable", { tag: ["@behavior", "@repayment"] }, async ({ page }) => {
   let current = {
     ...statusFixture,
     ready: false,
@@ -245,10 +245,34 @@ test("repayment Max closes the accrued debt while the cross-chain route is unava
   await page.locator("#workflowTabPosition").click();
   await page.locator("#lendingMaxButton").click();
   await expect(page.locator("#lendingSubmit")).toHaveText("Repay full debt");
+  await expect(page.locator("#canonicalBalance")).toHaveText("98,500");
 
-  current = { ...current, balances: { ...current.balances, outstandingDebt: "200.0001" } };
+  current = {
+    ...current,
+    repaymentReady: false,
+    repaymentStatus: "stalled",
+    chains: {
+      A: { ...current.chains.A, blockNumber: null, readable: false, liveness: "unavailable" },
+      B: { ...current.chains.B, liveness: "stalled" },
+    },
+    balances: { ...current.balances, canonicalAvailable: null },
+    risk: { ...current.risk, collateralValue: null },
+  };
   await page.locator("#refreshButton").click();
+  await expect(page.locator("#canonicalBalance")).toHaveText("Unavailable");
+  await expect(page.locator("#collateralValue")).toHaveText("Unavailable");
+  await expect(page.locator("#lendingSubmit")).toBeDisabled();
+
+  current = {
+    ...current,
+    repaymentReady: true,
+    repaymentStatus: "progressing",
+    balances: { ...current.balances, canonicalAvailable: "0", outstandingDebt: "200.0001" },
+  };
+  await page.locator("#refreshButton").click();
+  await expect(page.locator("#canonicalBalance")).toHaveText("0");
   await expect(page.locator("#lendingAmount")).toHaveValue("200.0001");
+  await expect(page.locator("#lendingSubmit")).toBeEnabled();
   await expect(page.locator("#lendingSubmit")).toHaveAttribute("data-action", "repayAll");
   await page.locator("#lendingAmount").fill("50");
   await expect(page.locator("#lendingSubmit")).toHaveAttribute("data-action", "repay");

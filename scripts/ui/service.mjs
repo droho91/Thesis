@@ -26,6 +26,8 @@ export async function healthPayload() {
     governanceEnforced: status.governanceEnforced,
     identitiesEligible: status.identitiesEligible,
     laneReady: status.laneReady,
+    repaymentReady: status.repaymentReady,
+    repaymentStatus: status.repaymentStatus,
     message: status.message || null,
     topology: status.topology || null,
     governance: status.governance || null,

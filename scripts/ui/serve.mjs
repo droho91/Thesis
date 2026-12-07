@@ -1,7 +1,9 @@
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { waitForBesuRuntimeReady } from "../ops/besu/runtime.mjs";
+import { waitForRpcReady } from "../ops/besu/runtime.mjs";
+import { readJson } from "../../services/shared/json-file.mjs";
+import { INSTITUTIONAL_DEPLOYMENT_PATH } from "./read-model.mjs";
 import {
   createInstitutionalApiSecurity,
   handleInstitutionalApi,
@@ -21,7 +23,7 @@ export async function startInstitutionalUi({
     process.env.DEMO_UI_PREFLIGHT_TIMEOUT_MS || "90000",
     "DEMO_UI_PREFLIGHT_TIMEOUT_MS",
   ),
-  waitForRuntimeReady = waitForBesuRuntimeReady,
+  waitForRuntimeReady = waitForBankB,
   prepare = prepareRuntime,
   shutdown = shutdownRuntime,
   serviceAdapter,
@@ -62,9 +64,9 @@ export async function startInstitutionalUi({
     security = createInstitutionalApiSecurity({ expectedOrigin: origin });
 
     if (preflight) {
-      logger.log?.("[institutional-ui] checking bank-chain runtime");
+      logger.log?.("[institutional-ui] checking Bank B runtime");
       await waitForRuntimeReady({ timeoutMs: preflightTimeoutMs });
-      logger.log?.("[institutional-ui] starting attestors and automatic relay");
+      logger.log?.("[institutional-ui] starting local runtime and background relay initialization");
       await prepare();
     }
     ready = true;
@@ -96,6 +98,11 @@ export async function startInstitutionalUi({
     }
     throw startError;
   }
+}
+
+async function waitForBankB({ timeoutMs }) {
+  const manifest = await readJson(INSTITUTIONAL_DEPLOYMENT_PATH);
+  await waitForRpcReady(manifest.chains.B.rpc, { label: "Bank B RPC", timeoutMs });
 }
 
 export function requestUrl(request, expectedOrigin) {

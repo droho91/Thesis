@@ -133,14 +133,18 @@ test("a frozen client defers the same job and a recovered client replaces the ou
 test("a completed job recovers missing receive and acknowledgement hashes from accepted logs", async () => {
   const receiveHash = `0x${"66".repeat(32)}`;
   let acknowledgementIndexed = false;
+  let ambiguous = false;
+  let wrongTransaction = false;
   const observations = [];
+  const gatewayAddress = (chainId) => ethers.toBeHex(chainId, 20);
   const endpoint = (chainId, hash, eventName, otherChainId) => ({
     chainId,
+    gatewayAddress: gatewayAddress(chainId),
     provider: {
       getBlockNumber: async () => 100,
       getTransaction: async (transactionHash) => {
         assert.equal(transactionHash, hash);
-        return { data: "0x1234" };
+        return { data: "0x1234", hash, blockNumber: 80, chainId, to: gatewayAddress(wrongTransaction ? otherChainId : chainId) };
       },
     },
     gateway: {
@@ -149,13 +153,18 @@ test("a completed job recovers missing receive and acknowledgement hashes from a
       async queryFilter(filter) {
         assert.equal(filter.messageId, MESSAGE_ID);
         if (eventName === "MessageAcknowledged" && !acknowledgementIndexed) return [];
-        return [{ transactionHash: hash, blockNumber: 80, args: { acknowledgement: "0x01" } }];
+        const event = {
+          eventName, address: gatewayAddress(chainId), transactionHash: hash, blockNumber: 80,
+          args: { messageId: MESSAGE_ID, sourceChainId: otherChainId, destinationChainId: otherChainId,
+            checkpointHeight: 79n, acknowledgement: "0x01" },
+        };
+        return ambiguous ? [event, event] : [event];
       },
       interface: {
         decodeFunctionData(method, data) {
           assert.equal(data, "0x1234");
           assert.equal(method, eventName === "MessageReceived" ? "receiveMessage" : "acknowledgeMessage");
-          return [{}, { toObject: () => ({ sourceChainId: otherChainId }) }];
+          return [{}, { toObject: () => ({ sourceChainId: otherChainId, checkpointHeight: 79n, account: gatewayAddress(otherChainId) }) }];
         },
       },
     },
@@ -168,6 +177,12 @@ test("a completed job recovers missing receive and acknowledgement hashes from a
   const job = { messageId: MESSAGE_ID, sourceBlockNumber: 50, transactions: { source: ROOT } };
   await assert.rejects(workflow.step(job), RelayDeferredError);
   acknowledgementIndexed = true;
+  ambiguous = true;
+  await assert.rejects(workflow.step(job), /invalid or ambiguous/);
+  ambiguous = false;
+  wrongTransaction = true;
+  await assert.rejects(workflow.step(job), /Recovered transaction does not match/);
+  wrongTransaction = false;
   observations.length = 0;
 
   const result = await workflow.step(job);

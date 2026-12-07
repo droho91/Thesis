@@ -330,9 +330,19 @@ export class EthersInstitutionalLaneWorkflow {
     if (!transaction) {
       throw new RelayDeferredError(`Transaction ${event.transactionHash} is not readable yet`, this.#config.pollIntervalMs);
     }
+    if (transaction.hash?.toLowerCase() !== event.transactionHash.toLowerCase()
+      || transaction.blockNumber !== event.blockNumber || transaction.chainId !== endpoint.chainId
+      || transaction.to?.toLowerCase() !== endpoint.gatewayAddress.toLowerCase()) {
+      throw new PermanentRelayError(`Recovered transaction does not match ${event.eventName} on chain ${endpoint.chainId}`);
+    }
     const args = endpoint.gateway.interface.decodeFunctionData(method, transaction.data);
-    const proof = args[args.length - 1];
-    await this.#observeAcceptedProof(kind, proof.toObject(), {
+    const proof = args[args.length - 1].toObject();
+    const remote = method === "receiveMessage" ? this.#source : this.#destination;
+    if (proof.sourceChainId !== remote.chainId || proof.account?.toLowerCase() !== remote.gatewayAddress.toLowerCase()
+      || proof.checkpointHeight !== event.args.checkpointHeight) {
+      throw new PermanentRelayError(`Recovered proof does not match ${event.eventName} on chain ${endpoint.chainId}`);
+    }
+    await this.#observeAcceptedProof(kind, proof, {
       hash: event.transactionHash,
       blockNumber: event.blockNumber,
     }, endpoint.chainId);
@@ -342,11 +352,25 @@ export class EthersInstitutionalLaneWorkflow {
     const latest = await endpoint.provider.getBlockNumber();
     const range = Number(this.#config.scanRange ?? 500);
     const filter = endpoint.gateway.filters[eventName](messageId);
+    const receiving = eventName === "MessageReceived";
+    const remoteChain = receiving ? this.#source.chainId : this.#destination.chainId;
+    let match;
     for (let start = Number(fromBlock); start <= latest; start += range) {
       const end = Math.min(latest, start + range - 1);
       const logs = await endpoint.gateway.queryFilter(filter, start, end);
-      if (logs.length > 0) return logs[0];
+      for (const event of logs) {
+        if (match || event.removed || event.eventName !== eventName
+          || event.address?.toLowerCase() !== endpoint.gatewayAddress.toLowerCase()
+          || event.args?.messageId?.toLowerCase() !== messageId.toLowerCase()
+          || (receiving ? event.args.sourceChainId : event.args.destinationChainId) !== remoteChain
+          || !Number.isSafeInteger(event.blockNumber) || event.blockNumber < start || event.blockNumber > end
+          || !ethers.isHexString(event.transactionHash, 32)) {
+          throw new PermanentRelayError(`${eventName} evidence for ${messageId} is invalid or ambiguous`);
+        }
+        match = event;
+      }
     }
+    if (match) return match;
     throw new RelayDeferredError(`${eventName} event for ${messageId} is not readable yet`, this.#config.pollIntervalMs);
   }
 }
