@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { readJsonIfExists } from "../../../services/shared/json-file.mjs";
 
 export const VALIDATOR_AVAILABILITY_REPORT_VERSION =
@@ -45,7 +45,7 @@ export function buildValidatorAvailabilityEvidence({ scaffold, faultReport, faul
     validatorAvailabilityTest: currentAvailabilityReport
       ? {
           status: "passed",
-          report: faultReportPath,
+          report: basename(faultReportPath),
           unavailableValidators: faultReport.validatorUnavailable,
           duringUnavailability: faultReport.duringUnavailability,
           afterRecovery: faultReport.afterRecovery,

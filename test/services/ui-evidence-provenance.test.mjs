@@ -9,6 +9,7 @@ import {
 
 import {
   createEvidenceExecutionContext,
+  LEGACY_V5_RUNTIME_EVIDENCE_SUMMARY_VERSION,
   PREVIOUS_RUNTIME_EVIDENCE_SUMMARY_VERSION,
   RUNTIME_EVIDENCE_SUMMARY_VERSION,
 } from "../../scripts/verification/evidence-environment.mjs";
@@ -309,6 +310,25 @@ test("previous reports retain their historical pass but cannot satisfy the curre
 
   const current = summarizeFormalEvidence(input);
   assert.equal(current.status, "failed");
+  assert.ok(current.validation.failedGates.includes("summary-schema"));
+  assert.ok(current.validation.failedGates.includes("component-reports"));
+});
+
+test("only a historical V5 bundle can omit degraded repayment", () => {
+  const input = structuredClone(passingEvidenceInput);
+  delete input.integration.tests.lending.degradedRepayment;
+  const staleRepository = { commit: "6".repeat(40), dirty: false };
+  for (const repository of [input.repository, staleRepository]) {
+    const evidence = summarizeFormalEvidence({ ...input, repository });
+    assert.equal(evidence.reportStatus, "failed");
+    assert.ok(evidence.validation.failedGates.includes("component-reports"));
+  }
+
+  input.summary.version = LEGACY_V5_RUNTIME_EVIDENCE_SUMMARY_VERSION;
+  const historical = summarizeFormalEvidence({ ...input, repository: staleRepository });
+  assert.equal(historical.status, "stale");
+  assert.equal(historical.reportStatus, "passed");
+  const current = summarizeFormalEvidence(input);
   assert.ok(current.validation.failedGates.includes("summary-schema"));
   assert.ok(current.validation.failedGates.includes("component-reports"));
 });

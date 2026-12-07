@@ -8,7 +8,8 @@ import {
 } from "./live-client-proof-evidence.mjs";
 
 export const EVIDENCE_SECURITY_PROFILE_SCHEMA = "institutional-evidence-security-profile-v1";
-export const RUNTIME_EVIDENCE_SUMMARY_VERSION = "institutional-runtime-evidence-v5";
+export const RUNTIME_EVIDENCE_SUMMARY_VERSION = "institutional-runtime-evidence-v6";
+export const LEGACY_V5_RUNTIME_EVIDENCE_SUMMARY_VERSION = "institutional-runtime-evidence-v5";
 export const PREVIOUS_RUNTIME_EVIDENCE_SUMMARY_VERSION = "institutional-runtime-evidence-v4";
 
 const POLICY_ID = "institutional-evidence-environment-policy-v1";
@@ -288,7 +289,7 @@ export function assertEnvironmentMatchesEvidenceSecurityProfile(environment, pro
 export function validateCollectedEvidenceSecurityProfile(
   { deployment, fault, integration },
   profile,
-  { historical = false } = {},
+  { historical = false, legacyV5 = false } = {},
 ) {
   validateEvidenceSecurityProfile(profile);
   const effective = profile.effective;
@@ -339,7 +340,7 @@ export function validateCollectedEvidenceSecurityProfile(
   assertEqual(integration?.version, historical ? "institutional-integration-report-v3" : "institutional-integration-report-v4",
     "integration report version");
   assertEqual(integration?.status, "passed", "integration report status");
-  assertCompleteIntegrationEvidence(integration?.tests, historical);
+  assertCompleteIntegrationEvidence(integration?.tests, historical, legacyV5);
   assertIntegrationEnvironment(integration?.environment, effective);
   const liveClientProofValidation = validateLiveClientProofEvidence(integration?.liveClientProofValidation, {
     expectedChainIds: Object.values(effective.besu.chainIds).map(String),
@@ -704,7 +705,7 @@ function assertCompleteValidatorAvailabilityEvidence(fault, validatorCount, hist
   );
 }
 
-function assertCompleteIntegrationEvidence(tests, historical) {
+function assertCompleteIntegrationEvidence(tests, historical, legacyV5) {
   const requiredScenarios = historical
     ? REQUIRED_INTEGRATION_SCENARIOS.filter((name) => name !== "timeoutRefund")
     : REQUIRED_INTEGRATION_SCENARIOS;
@@ -731,7 +732,7 @@ function assertCompleteIntegrationEvidence(tests, historical) {
   assertHex32(tests.burnUnlock.sourceTransaction, "burn-and-unlock source transaction");
   assertPositiveDecimalString(tests.burnUnlock.canonicalBalanceDelta, "burn-and-unlock canonical delta");
   assertNonNegativeSafeInteger(tests.burnUnlock.endToEndMs, "burn-and-unlock duration");
-  if (!historical) assertCompleteLendingAndRefundEvidence(tests);
+  if (!historical) assertCompleteLendingAndRefundEvidence(tests, legacyV5);
   assertHex32(tests.quorumOutage.messageId, "quorum-outage message id");
   assertEqual(Number(tests.quorumOutage.threshold), 3, "quorum-outage threshold");
   assertBoundedInteger(tests.quorumOutage.unavailableAttestors, "quorum-outage unavailable attestors", 2, 4);
@@ -746,7 +747,7 @@ function assertCompleteIntegrationEvidence(tests, historical) {
     .map((name) => tests[name].messageId.toLowerCase()), "integration message ids");
 }
 
-function assertCompleteLendingAndRefundEvidence(tests) {
+function assertCompleteLendingAndRefundEvidence(tests, legacyV5) {
   assertHex32(tests.lending.repayTransaction, "lending repayment transaction");
   assertHex32(tests.lending.withdrawTransaction, "lending collateral withdrawal transaction");
   assertPositiveDecimalString(tests.lending.repaidAmount, "lending repaid amount");
@@ -755,7 +756,7 @@ function assertCompleteLendingAndRefundEvidence(tests) {
   }
   assertEqual(tests.lending.remainingDebt, "0", "lending remaining debt");
   if (tests.lending.remainingDebtShares != null) assertEqual(tests.lending.remainingDebtShares, "0", "lending remaining debt shares");
-  if (tests.lending.degradedRepayment != null) assertDegradedRepayment(tests.lending.degradedRepayment);
+  if (!legacyV5 || tests.lending.degradedRepayment != null) assertDegradedRepayment(tests.lending.degradedRepayment);
   assertEqual(tests.lending.remainingCollateral, "0", "lending remaining collateral");
   assertEqual(tests.lending.withdrawnAmount, tests.lending.collateralAmount, "lending collateral withdrawal");
   assertUniqueNormalizedValues([
@@ -779,7 +780,7 @@ function assertCompleteLendingAndRefundEvidence(tests) {
 }
 
 function assertDegradedRepayment(result) {
-  assertEqual(result.status, "passed", "degraded repayment result");
+  assertEqual(result?.status, "passed", "degraded repayment result");
   assertEqual(result.model, "bank-a-rpc-isolation", "degraded repayment fault model");
   assertEqual(result.bankABlockDuringOutage, null, "Bank A block during the RPC outage");
   for (const field of ["bankABlockAfterRecovery", "bankBBlockBeforeRestart", "bankBBlockAfterRestart"]) {

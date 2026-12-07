@@ -39,7 +39,7 @@ test("validator evidence preserves the integration environment schema for a curr
     },
     validatorAvailabilityTest: {
       status: "passed",
-      report: "/evidence/qbft.json",
+      report: "qbft.json",
       unavailableValidators: faultReport.validatorUnavailable,
       duringUnavailability: faultReport.duringUnavailability,
       afterRecovery: faultReport.afterRecovery,
@@ -153,5 +153,5 @@ test("collector resolves integration paths and delegates parsing through an inje
     resolve("/workspace", "reports/qbft.json"),
   ]);
   assert.equal(result.validatorAvailabilityTest.status, "passed");
-  assert.equal(result.validatorAvailabilityTest.report, resolve("/workspace", "reports/qbft.json"));
+  assert.equal(result.validatorAvailabilityTest.report, "qbft.json");
 });

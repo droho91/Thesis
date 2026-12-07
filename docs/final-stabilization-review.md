@@ -1,5 +1,7 @@
 # Ổn định hệ thống và truy vết kết quả luận án
 
+Evidence V6 yêu cầu kết quả `tests.lending.degradedRepayment` qua cùng bộ kiểm tra khi thu thập và khi xác minh. Bundle V4 và V5 chỉ được đọc theo quy tắc lịch sử. Các số liệu 143/274/55 ở mục D thuộc lượt ổn định `4d864a5` (V5). Kết quả V6 được ghi trong mục bàn giao của báo cáo sau khi hoàn tất lượt xác minh độc lập.
+
 ## A. Tóm tắt
 
 Mốc `thesis-final` (`5d7c087`) đã có evidence Besu cho vòng đời khoản vay, timeout, QBFT và benchmark. Bản ổn định xử lý thêm trạng thái Bank B khi ngừng ra block, dữ liệu tài chính không đọc được, khởi động backend khi Bank A mất kết nối, dư nợ tổng hợp do làm tròn và việc đối chiếu log phục hồi relay. Bộ evidence mới cần được xác minh trên chính commit dùng để chạy thực nghiệm. Hồ sơ kết quả của lượt chạy được lưu cùng evidence để commit kiểm chứng giữ nguyên.

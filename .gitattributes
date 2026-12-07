@@ -1,0 +1,4 @@
+# These generated assurance artifacts are compared byte for byte.
+/test/fixtures/mpt-proof-corpus/corpus.json text eol=lf
+/test/fixtures/mpt-proof-corpus/manifest.json text eol=lf
+/contracts/test/PinnedMPTProofCorpus.sol text eol=lf

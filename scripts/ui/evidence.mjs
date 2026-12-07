@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
+  LEGACY_V5_RUNTIME_EVIDENCE_SUMMARY_VERSION,
   PREVIOUS_RUNTIME_EVIDENCE_SUMMARY_VERSION,
   RUNTIME_EVIDENCE_SUMMARY_VERSION,
   validateCollectedEvidenceSecurityProfile,
@@ -184,13 +185,15 @@ export function summarizeFormalEvidence({
   });
   const historical = summary.version === PREVIOUS_RUNTIME_EVIDENCE_SUMMARY_VERSION
     && !sourceApplicability.applicable;
+  const legacyV5 = summary.version === LEGACY_V5_RUNTIME_EVIDENCE_SUMMARY_VERSION
+    && !sourceApplicability.applicable;
   const securityProfileValid = hasValidEvidenceSecurityProfile(summary);
   const securityReportValid = hasValidSecurityScenarioReport(security, securityValidationContext);
   const componentReportsValid = hasValidCollectedEvidenceReports({
     deployment,
     fault,
     integration,
-  }, summary.securityProfile, historical);
+  }, summary.securityProfile, { historical, legacyV5 });
   const deployedBytecodeValid = hasValidDeployedBytecodeEvidence(
     summary.evidence?.deployedBytecode,
     deployment,
@@ -201,7 +204,7 @@ export function summarizeFormalEvidence({
   // Keep named gates in the public payload so the UI can distinguish a failed
   // report from an out-of-date validator process and explain the exact cause.
   const reportGates = [
-    ["summary-schema", summary.version === RUNTIME_EVIDENCE_SUMMARY_VERSION || historical],
+    ["summary-schema", summary.version === RUNTIME_EVIDENCE_SUMMARY_VERSION || historical || legacyV5],
     ["summary-status", summary.status === "passed"],
     ["formal-evidence-eligible", summary.formalEvidenceEligible === true],
     ["recorded-source-clean", recordedDirty === false],
@@ -385,9 +388,9 @@ function hasValidSecurityScenarioReport(report, validationContext) {
   }
 }
 
-function hasValidCollectedEvidenceReports(reports, profile, historical) {
+function hasValidCollectedEvidenceReports(reports, profile, compatibility) {
   try {
-    validateCollectedEvidenceSecurityProfile(reports, profile, { historical });
+    validateCollectedEvidenceSecurityProfile(reports, profile, compatibility);
     return true;
   } catch {
     return false;

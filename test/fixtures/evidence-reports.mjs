@@ -139,6 +139,15 @@ export function createPassingEvidenceReports(profile) {
           withdrawTransaction: hex32(510),
           withdrawnAmount: "600",
           remainingCollateral: "0",
+          degradedRepayment: {
+            status: "passed", model: "bank-a-rpc-isolation", collateralAmount: "30", borrowedAmount: "10",
+            partialPayment: "2", finalPayment: "9", withdrawnAmount: "30", remainingDebt: "0", remainingDebtShares: "0",
+            bankABlockDuringOutage: null, bankABlockAfterRecovery: 90, bankBBlockBeforeRestart: 80, bankBBlockAfterRestart: 95,
+            depositTransaction: hex32(800), borrowTransaction: hex32(801), staleValuationTransaction: hex32(802),
+            partialRepaymentTransaction: hex32(803), replayedTransaction: hex32(803), finalRepaymentTransaction: hex32(804),
+            withdrawalTransaction: hex32(805), recoveryMessageId: hex32(806), recoverySourceTransaction: hex32(807),
+            recoveryReceiveTransaction: hex32(808), recoveryAcknowledgementTransaction: hex32(809),
+          },
         },
         burnUnlock: {
           status: "passed",

@@ -217,23 +217,16 @@ test("requires evidence of accrued repayment, full collateral return, and a proo
 test("degraded repayment evidence rejects mismatched replay, incomplete settlement and missing Bank B progress", () => {
   const profile = createEvidenceExecutionContext({}).securityProfile;
   const reports = createPassingEvidenceReports(profile);
-  const hash = (i) => `0x${i.toString(16).padStart(64, "0")}`;
-  const degraded = {
-    status: "passed", model: "bank-a-rpc-isolation", collateralAmount: "30", borrowedAmount: "10",
-    partialPayment: "2", finalPayment: "9", withdrawnAmount: "30", remainingDebt: "0", remainingDebtShares: "0",
-    bankABlockDuringOutage: null, bankABlockAfterRecovery: 90, bankBBlockBeforeRestart: 80, bankBBlockAfterRestart: 95,
-    depositTransaction: hash(1), borrowTransaction: hash(2), staleValuationTransaction: hash(3),
-    partialRepaymentTransaction: hash(4), replayedTransaction: hash(4), finalRepaymentTransaction: hash(5),
-    withdrawalTransaction: hash(6), recoveryMessageId: hash(7), recoverySourceTransaction: hash(8),
-    recoveryReceiveTransaction: hash(9), recoveryAcknowledgementTransaction: hash(10),
-  };
-  reports.integration.tests.lending.degradedRepayment = degraded;
+  const degraded = reports.integration.tests.lending.degradedRepayment;
   assert.doesNotThrow(() => validateCollectedEvidenceSecurityProfile(reports, profile));
+  delete reports.integration.tests.lending.degradedRepayment;
+  assert.throws(() => validateCollectedEvidenceSecurityProfile(reports, profile), /degraded repayment result/);
+  assert.doesNotThrow(() => validateCollectedEvidenceSecurityProfile(reports, profile, { legacyV5: true }));
   for (const [key, value, error] of [
-    ["replayedTransaction", hash(11), /idempotent replay/],
+    ["replayedTransaction", degraded.finalRepaymentTransaction, /idempotent replay/],
     ["remainingDebtShares", "1", /remaining debt shares/],
     ["bankBBlockAfterRestart", 80, /Bank B must advance/],
-    ["recoveryReceiveTransaction", hash(8), /duplicate identities/],
+    ["recoveryReceiveTransaction", degraded.recoverySourceTransaction, /duplicate identities/],
   ]) {
     reports.integration.tests.lending.degradedRepayment = { ...degraded, [key]: value };
     assert.throws(() => validateCollectedEvidenceSecurityProfile(reports, profile), error);

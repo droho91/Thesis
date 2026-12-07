@@ -129,9 +129,6 @@ async function collectEvidence() {
     readJson(reportPaths.security),
   ]);
   validateCollectedEvidenceSecurityProfile({ deployment, fault, integration }, summary.securityProfile);
-  if (integration.tests.lending.degradedRepayment?.status !== "passed") {
-    throw new Error("Current evidence requires the live degraded repayment scenario");
-  }
   const [sourceSha256ByPath, hardhatPackage] = await Promise.all([
     hashSecurityScenarioSources(),
     readJson(resolve(process.cwd(), "node_modules/hardhat/package.json")),
